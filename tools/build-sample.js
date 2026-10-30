@@ -11,6 +11,7 @@
  *   主观题：subjective.groups[].items[] = { id, title, html }，id 为空的条目不能标“背会了”
  *   模拟卷：exam = { title, minutes, intro, parts:[ { title, score（每题分值，主观题为 null）, qs:[ { n, stem, opts, ans, ex, src } ] } ], tip }
  *           主观题 opts 为空数组，用 ref（参考答案标题）+ ex（参考答案）；src 里可以放 <button class="link" data-subj="S-01">去背诵栏看 S-01</button>
+ *   考试日期：科目里写 examDay（YYYY-MM-DD），首页按考试先后排，考完那天过后收进“🎓 已考完”。
  *   “整理中”的科目：在 PENDING 里写 { slug, name, note }，首页显示 note，点开出哭哭图。
  */
 'use strict';
@@ -24,7 +25,7 @@ const subjBtn = id => `<button type="button" class="link" data-subj="${id}">去�
 
 const SUBJECTS = [
   {
-    slug: 'shengli', name: '示例·生理学', term: '期末复习（示例）', dot: '生',
+    slug: 'shengli', name: '示例·生理学', term: '期末复习（示例）', dot: '生', examDay: '2027-01-15',
     intro: `<p>考点卡按章整理，${b('★★★')} 是必背、★★ 应会、★ 有空再看。每张卡底下的“对应题”可以直接点去做题。</p>`,
     chapters: [
       { id: '01', title: '细胞的基本功能', stars: 3, intro: '<p>静息电位和动作电位每年必考。</p>', cards: [
@@ -92,7 +93,7 @@ const SUBJECTS = [
     },
   },
   {
-    slug: 'jisuanji', name: '示例·计算机基础', term: '期末复习（示例）', dot: '计',
+    slug: 'jisuanji', name: '示例·计算机基础', term: '期末复习（示例）', dot: '计', examDay: '2026-10-20',
     intro: '<p>第二个示例科目，内容更少，用来演示多科切换。</p>',
     chapters: [
       { id: '01', title: '数制与编码', stars: 3, intro: '', cards: [
@@ -142,7 +143,7 @@ for (const S of SUBJECTS) {
   const data = { slug: S.slug, name: S.name, term: S.term, intro: S.intro, chapters: S.chapters.map(c => ({ appendix: false, ...c })), hot: S.hot, subjective: S.subjective, quiz, exam: S.exam };
   const json = JSON.stringify(data);
   fs.writeFileSync(path.join(OUT, `${S.slug}.json`), json);
-  index.subjects.push({ slug: S.slug, name: S.name, ...(S.dot ? { dot: S.dot } : {}), cards: S.chapters.reduce((n, c) => n + c.cards.length, 0), quiz: quiz.length, scored: quiz.filter(q => q.st !== 'stop').length, subjective: S.subjective.groups.reduce((n, g) => n + g.items.length, 0), chapters: S.chapters.length, size: Buffer.byteLength(json) });
+  index.subjects.push({ slug: S.slug, name: S.name, ...(S.dot ? { dot: S.dot } : {}), ...(S.examDay ? { examDay: S.examDay } : {}), cards: S.chapters.reduce((n, c) => n + c.cards.length, 0), quiz: quiz.length, scored: quiz.filter(q => q.st !== 'stop').length, subjective: S.subjective.groups.reduce((n, g) => n + g.items.length, 0), chapters: S.chapters.length, size: Buffer.byteLength(json) });
   console.log(`${S.name}：考点卡 ${index.subjects.at(-1).cards} 张，选择题 ${quiz.length} 道`);
 }
 for (const p of PENDING) index.subjects.push({ ...p, pending: true });

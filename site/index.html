@@ -16,7 +16,7 @@
   <link rel="icon" href="/icons/favicon-v3.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-v3.png">
   <title>课程表</title>
-  <script src="/pwa-v4.js?v=xk20-20261008" defer></script>
+  <script src="/pwa-v4.js?v=xk28-20261030" defer></script>
   <style>
 :root{color-scheme: light;
       --bg: #f4f6fa;
@@ -399,6 +399,14 @@ button.exam-orb{cursor: pointer;}
 .exam-summary{margin-bottom: 20px; text-align: center;}
 .exam-summary h2{margin: 0 0 8px; font-size: 24px;}
 .exam-summary p{margin: 0; color: var(--muted); line-height: 1.55;}
+.quick-materials{display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--primary-soft); color: var(--text); text-decoration: none;}
+.quick-materials:active{transform: translateY(1px);}
+.quick-materials:focus-visible{outline: 2px solid var(--primary); outline-offset: 2px;}
+.qm-icon{font-size: 22px; line-height: 1;}
+.qm-text{display: grid; gap: 2px; flex: 1; min-width: 0;}
+.qm-text strong{font-size: 15px;}
+.qm-sub{color: var(--muted); font-size: 13px;}
+.qm-go{color: var(--primary-strong); font-size: 14px; font-weight: 700; white-space: nowrap;}
 .exam-list{position: relative; display: grid; gap: 12px;}
 .exam-list::before{content: ""; position: absolute; left: 17px; top: 15px; bottom: 15px; width: 2px; background: var(--line);}
 .exam-item{position: relative; display: grid; grid-template-columns: 48px 1fr; gap: 12px; border: 1px solid var(--exam-border, var(--line)); border-radius: 14px; padding: 13px 14px 13px 10px; background: var(--exam-bg, var(--surface-soft)); color: var(--exam-ink, var(--text)); font: inherit; text-align: left; overflow: hidden; cursor: default;}
@@ -732,7 +740,7 @@ h1{font-size:29px}
 h1{font-size:26px}
 .top-actions{gap:3px}
 .top-actions .control{padding-inline:8px}
-.semester-label{font-size:10px;letter-spacing:.06em}
+.semester-label{font-size:11px;letter-spacing:.06em}
 .status{font-size:11px}
 .schedule{grid-template-columns:25px repeat(5,minmax(0,1fr))}
 .course-visual{padding-inline:4px}
@@ -881,6 +889,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
 .mood-today li.done{opacity:.55}
 /* ════════════ 小克版 r10 · 考试倒数、日历订阅 ════════════ */
 .exam-info .exam-countdown{display:inline-block;margin-top:7px;padding:2px 9px;border-radius:999px;background:var(--card-ink);color:var(--card-bg);font-size:12px;font-weight:700;opacity:1;font-variant-numeric:tabular-nums}
+.exam-summary .exam-hours[hidden]{display:none}.exam-summary .exam-hours{display:inline-block;margin-top:10px;padding:4px 12px;border-radius:999px;background:var(--primary-soft);color:var(--text);font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
 .exam-item.is-next{box-shadow:inset 0 0 0 2px var(--card-ink)}
 .exam-item.is-over{opacity:.55;filter:saturate(.7)}
 .exam-item.is-over .exam-countdown{background:transparent;color:var(--card-ink);padding-inline:0}
@@ -983,7 +992,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
   <script>
     const SEMESTER = { firstWeekStartDate: "2026-08-24", totalWeeks: 20 };
     // 资源版本号：发版时与 sw.js 的 V、上方 pwa-v4.js 的 ?v= 一起改。
-    const ASSET_V = "xk20-20261008";
+    const ASSET_V = "xk28-20261030";
 
     // 作息时间（北京时间）：第 N 节 = CLASS_TIMES[N-1] = [上课, 下课]。
     // 第 9–10 节在晚上，目前没有课，课表上不显示这一行；以后有晚课再加。
@@ -1922,6 +1931,33 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       document.getElementById("openExamModule").firstChild.textContent = !exams.length ? "考试安排 "
         : next ? `考试安排 · ${days <= 2 ? `${countdownLabel(days)}考${shortNames[next.course] || next.course}` : `最近 ${days} 天`} ` : `考试安排 · ${exams.length}门 `;
     }
+    /* ── 最近考试的小时倒计时（r26）：按开考时间算，每 30 秒刷新 ── */
+    function examTimes(exam) {
+      const m = String(exam.time || "").match(/(\d{1,2}):(\d{2})\s*[—\-~–]\s*(\d{1,2}):(\d{2})/);
+      if (!m || Number.isNaN(new Date(`${exam.date}T00:00:00`).getTime())) return null;
+      const at = (h, mi) => new Date(`${exam.date}T${String(h).padStart(2, "0")}:${mi}:00`);
+      return { start: at(m[1], m[2]), end: at(m[3], m[4]) };
+    }
+    function hourCountdownText() {
+      const now = Date.now();
+      for (const exam of sortedExams()) {
+        const t = examTimes(exam);
+        if (!t || t.end <= now) continue;
+        if (t.start <= now) return `${exam.course} 考试进行中`;
+        const mins = Math.ceil((t.start - now) / 60000);
+        const h = Math.floor(mins / 60), mi = mins % 60;
+        return `距${exam.course}开考 ${h} 小时 ${mi} 分`;
+      }
+      return "";
+    }
+    function tickExamHours() {
+      const node = document.getElementById("examHourCountdown");
+      if (!node) return;
+      const text = hourCountdownText();
+      node.textContent = text;
+      node.hidden = !text;
+    }
+    setInterval(tickExamHours, 30000);
     function sortedExams() {
       return [...EXAMS].sort((a, b) => `${a.date || ""} ${a.time || ""}`.localeCompare(`${b.date || ""} ${b.time || ""}`));
     }
@@ -1971,7 +2007,11 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
           title.textContent = "考试安排，算到了";
           note.textContent = `本学期共 ${exams.length} 门，按时间先后排好了`;
         }
-        summary.append(title, note);
+        const hourLine = el("p", "exam-hours", "");
+        hourLine.id = "examHourCountdown";
+        hourLine.textContent = hourCountdownText();
+        hourLine.hidden = !hourLine.textContent;
+        summary.append(title, note, hourLine);
         const list = document.createElement("div");
         list.className = "exam-list";
         exams.forEach((exam, index) => {
@@ -2020,11 +2060,19 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
           }
           list.append(item);
         });
+        if(!interactive)content.append(makeQuickMaterials()); // 普通模式：复习资料入口放最上面
         content.append(summary, list);
         examCard.append(content);
       }
       if(interactive)examCard.append(makeStudyMaterials());
       examRendered = true;
+    }
+    function makeQuickMaterials() {
+      const link=document.createElement("a");link.className="quick-materials";link.href="/study";
+      const icon=el("span","qm-icon","📚");icon.setAttribute("aria-hidden","true");
+      const text=document.createElement("span");text.className="qm-text";
+      text.append(el("strong","","复习资料"),el("span","qm-sub","往届题、考点卡、模拟卷"));
+      link.append(icon,text,el("span","qm-go","去刷题 →"));return link;
     }
     function makeStudyMaterials() {
       const section=document.createElement("section");section.id="examMaterials";section.className="study-materials";

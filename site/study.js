@@ -95,7 +95,16 @@
   function pushLayer() { if (!history.state?.studyLayer) try { history.pushState({ studyLayer: 1 }, ''); } catch (_) {} }
   // 稍等一拍再退：关一个弹层紧接着开另一个时（比如“接着做”），共用同一条记录
   // ignorePop 为真表示已经在退了，同一拍里关两个弹层（先离开测试）不会退两次
-  function releaseLayer() { setTimeout(() => { if (!ignorePop && !anyLayer() && history.state?.studyLayer) { ignorePop = true; history.back(); } }, 0); }
+  // 全部弹层都关掉后，键盘焦点回到打开前的地方（q7）；原来的按钮被重画了就按 id 找新的
+  function releaseLayer() { setTimeout(() => { if (anyLayer()) return; restoreFocus(); if (!ignorePop && history.state?.studyLayer) { ignorePop = true; history.back(); } }, 0); }
+  let returnFocus = null;
+  // 从一个弹层直接换到另一个时（焦点还在刚关的那层里），保留最早记下的位置
+  function rememberFocus() { if (!anyLayer() && !document.activeElement?.closest('#sheet,#exam,#cheer')) returnFocus = document.activeElement; }
+  function restoreFocus() {
+    const el = returnFocus; returnFocus = null;
+    if (!el || el === document.body) return;
+    (el.isConnected ? el : el.id && document.getElementById(el.id))?.focus({ preventScroll: true });
+  }
   addEventListener('popstate', () => {
     if (ignorePop) { ignorePop = false; return; }
     if ($('#cheer').classList.contains('on')) closeCheer();
@@ -106,7 +115,7 @@
 
   let sheetClose = null;
   function openSheet(html, onClose) {
-    pushLayer();
+    rememberFocus(); pushLayer();
     sheet.onclick = null; // 上一个弹层挂的点击处理（比如弱项表）不留到下一个
     sheet.innerHTML = '<div class="grip"></div><button class="sheet-x" type="button" data-close aria-label="关闭">' + icon('x') + '</button>' + html;
     scrim.classList.add('on'); sheet.classList.add('on'); sheet.scrollTop = 0;
@@ -154,10 +163,21 @@
   function showCheer(big, title, text, c1 = 'var(--y)', c2 = 'var(--c)', party = true, btn = '继续冲 🚀') {
     $('#cheerBig').innerHTML = big; $('#cheerT').textContent = title; $('#cheerP').textContent = text; $('#cheerOk').textContent = btn;
     const card = $('#cheerCard'); card.style.setProperty('--cc', c1); card.style.setProperty('--cc2', c2);
-    cheer.classList.add('on'); pushLayer(); if (party) rain();
+    rememberFocus(); cheer.classList.add('on'); pushLayer(); if (party) rain();
     setTimeout(() => $('#cheerOk').focus({ preventScroll: true }), 80);
   }
   function closeCheer() { if (!cheer.classList.contains('on')) return; cheer.classList.remove('on'); releaseLayer(); }
+
+  // 弹层开着时，Tab 只在最上面那一层里转，不跑到后面的页面上（q7）
+  addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const top = [cheer, sheet, $('#exam')].find(el => el.classList.contains('on'));
+    if (!top) return;
+    const f = [...top.querySelectorAll('button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    if (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+  });
   $('#cheerOk').onclick = closeCheer;
   cheer.addEventListener('click', e => { if (e.target === cheer) closeCheer(); });
 
@@ -169,13 +189,30 @@
     const bar = $('#bar'); if (bar) bar.classList.toggle('stuck', bar.getBoundingClientRect().top <= 0 && scrollY > 0);
   }, { passive: true });
 
+  // 宽表格左右还能划时，那一侧边缘渐隐（--fl / --fr 是渐隐宽度，划到头归零）
+  function tblFade(el) {
+    const l = el.scrollLeft > 2, r = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    el.style.setProperty('--fl', l ? '28px' : '0px'); el.style.setProperty('--fr', r ? '28px' : '0px');
+  }
+  let tblQueued = false;
+  const tblFadeAll = () => { if (tblQueued) return; tblQueued = true; setTimeout(() => { tblQueued = false; $$('.tbl').forEach(tblFade); }, 50); };
+  document.addEventListener('scroll', e => { if (e.target.classList?.contains('tbl')) tblFade(e.target); }, { capture: true, passive: true });
+  // 章节展开只改 class，不加节点，所以 class / hidden / open 变化也要重算（表格藏着时宽度是 0）
+  new MutationObserver(tblFadeAll).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
+  addEventListener('resize', tblFadeAll);
+
   /* ───── 数据 ───── */
   const cache = {};
+  // 校园网偶尔掉线：网络出错时隔 0.6 秒、1.2 秒左右各再试一次（带随机抖动），404 之类服务器明确回复的不重试
   async function getJSON(path) {
     if (cache[path]) return cache[path];
-    const res = await fetch(`${path}?v=${encodeURIComponent(V)}`);
-    if (!res.ok) throw new Error(res.status);
-    return (cache[path] = await res.json());
+    for (let n = 0; ; n++) {
+      let res;
+      try { res = await fetch(`${path}?v=${encodeURIComponent(V)}`); }
+      catch (e) { if (n >= 2) throw e; await new Promise(r => setTimeout(r, 600 * 2 ** n * (.75 + Math.random() * .5))); continue; }
+      if (!res.ok) throw new Error(res.status);
+      return (cache[path] = await res.json());
+    }
   }
   const app = $('#app');
   let INDEX = null;
@@ -201,10 +238,15 @@
       <div class="acts">${first && canOffline
         ? `<button class="btn btn-b" type="button" id="wOff" data-focus>下载离线包，开刷 🚀</button><button class="btn btn-ghost" type="button" id="wGo">先不下载，直接开刷</button>`
         : `<button class="btn btn-b" type="button" data-close data-focus>知道啦 👌</button>`}</div>`,
-      () => { if (!prefs.welcomed) { prefs.welcomed = true; savePrefs(); } });
-    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; savePrefs(); closeSheet(); enableOffline(); });
-    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('好嘞～想要离线包的话，页面最下面随时能下 (｡•̀ᴗ-)✧', { ms: 3600, bottom: true }); });
+      () => { if (!prefs.welcomed) { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); } });
+    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); closeSheet(); enableOffline(); });
+    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('好嘞～想要离线包的话，页面最下面随时能下 (｡•̀ᴗ-)✧', { ms: 3600, bottom: true }); });
   }
+
+  /* ───── 更新通知：老用户打开时弹一次，看过记在 prefs.news；新用户看欢迎页就够了。
+     要发通知时填 id 和 until（这天之前才弹），并在 showNews 里写内容。作品集版默认不弹。 ───── */
+  const NEWS = { id: '', until: '' };
+  function showNews() {}
 
   /* ───── 离线包 ───── */
   function offlineUrls() {
@@ -433,8 +475,11 @@
 
   /* ═════════════ 首页：科目列表 ═════════════ */
   // 科目颜色按 index.json 里的顺序轮换（和科目页页头 data-hue 对应）；圆点文字默认取科目名第一个字，可在 index.json 里用 "dot" 指定
-  const HUES = [['var(--y)', '#1E1E24'], ['var(--m)', '#0B3D2E'], ['var(--b)', '#0B2540'], ['var(--p)', '#fff'], ['var(--c)', '#3D0A0A']];
+  const HUES = [['var(--y)', '#1E1E24'], ['var(--m)', '#0B3D2E'], ['var(--b)', '#0B2540'], ['var(--p)', '#1F1240'], ['var(--c)', '#3D0A0A']];
   const hueOf = slug => Math.max(0, (INDEX?.subjects || []).findIndex(x => x.slug === slug)) % HUES.length;
+  // 考试日期：index.json 里每科可写 examDay（YYYY-MM-DD），首页按它从上到下排，考完那天过后收进“已考完”
+  const EXAM_DAY = new Proxy({}, { get: (_, slug) => (INDEX?.subjects || []).find(x => x.slug === slug)?.examDay });
+  const examDone = slug => EXAM_DAY[slug] && new Date(EXAM_DAY[slug] + 'T23:59:59+08:00') < new Date();
   function greeting() {
     const h = new Date().getHours();
     return h < 5 ? '这么晚还在学，佩服 🦉' : h < 9 ? '早上好 ☀️ 脑子最清醒的时候' : h < 12 ? '上午好，来几道？✏️' : h < 14 ? '中午好，吃饱了再刷 🍚' : h < 18 ? '下午好，犯困就刷题 ☕' : h < 23 ? '晚上好，今天刷了吗 (・ω・)' : '夜深了，刷几题就睡 🌙';
@@ -444,7 +489,7 @@
   function lastStudied() {
     let best = null;
     for (const s of INDEX.subjects) {
-      if (s.pending) continue;
+      if (s.pending || examDone(s.slug)) continue;
       const p = loadProgress(s.slug), n = Object.keys(p.a).length;
       if (!n || !p.last) continue;
       const k = [p.at || 0, n];
@@ -467,25 +512,33 @@
     '血压问我最近压力大不大，我说不大，也就 140/90 🩺',
   ];
   let jokeAt = -1;
+  function subjectHTML(s) {
+    const [bg, fg] = HUES[hueOf(s.slug)];
+    const dot = s.dot || s.name[0];
+    if (s.pending) return `<button class="subject pending" type="button" data-pending="${esc(s.name)}"><span class="dot">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>${esc(s.note || '还在整理中')}</small></span><img class="nya-mini" src="${NYA}" alt="" width="48" height="46"></button>`;
+    const p = loadProgress(s.slug), done = Object.keys(p.a).length, total = s.scored || s.quiz, pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+    return `<a class="subject" href="#${s.slug}"><span class="dot${dot.length > 1 ? ' two' : ''}" style="background:${bg};color:${fg}">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>考点卡 ${s.cards} 张，选择题 ${s.quiz} 道${done ? `，已刷 ${pct}%` : ''}</small><span class="bar"><i style="width:${pct}%;background:${bg}"></i></span></span>${icon('right', 'style="color:var(--muted)"')}</a>`;
+  }
   function renderHome() {
     document.body.dataset.subject = '';
     document.title = '复习资料';
-    const subs = INDEX.subjects, resume = lastStudied();
-    const dues = subs.filter(x => !x.pending).map(x => [x, dueIds(loadProgress(x.slug)).length]).filter(x => x[1]);
+    const day = s => EXAM_DAY[s.slug] || '9999';
+    const all = INDEX.subjects.slice().sort((a, b) => day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0), resume = lastStudied();
+    const subs = all.filter(s => !examDone(s.slug)), past = all.filter(s => examDone(s.slug));
+    const dueOf = list => list.filter(x => !x.pending).map(x => [x, dueIds(loadProgress(x.slug)).length]).filter(x => x[1]);
+    const dues = dueOf(subs), pastDues = dueOf(past);
+    const dueBtns = list => list.map(([x, n]) => `<button class="rh-btn" type="button" data-due="${esc(x.slug)}">${esc(x.name)} <b class="num">${n}</b></button>`).join('');
     app.innerHTML = `<div class="wrap">
       <div class="top"><a class="back" href="/">${icon('back')}课程表</a></div>
       <section class="home-hero"><span class="s1"></span><span class="s2"></span><span class="s3"></span>
         <small>${greeting()}</small><h1>复习资料</h1><p>往届题、考点卡、模拟卷都理好了，挑一科开刷！💪</p></section>
       ${resume ? `<button class="resume" type="button" id="resume"><span class="ico">${icon('play')}</span><span class="t"><small>接着刷 · 上次停在 <span class="num">${esc(resume.p.last)}</span></small><strong>${esc(resume.s.name)}</strong></span>${icon('right')}</button>` : ''}
       ${dues.length ? `<div class="review-home"><div class="rh-t"><span class="ico">📅</span><span><strong>今日复习 <span class="num">${dues.reduce((n, x) => n + x[1], 0)}</span> 道</strong><small>以前做错的题，今天该再看一眼了</small></span></div>
-        <div class="rh-list">${dues.map(([x, n]) => `<button class="rh-btn" type="button" data-due="${esc(x.slug)}">${esc(x.name)} <b class="num">${n}</b></button>`).join('')}</div></div>` : ''}
-      <div class="subjects">${subs.map(s => {
-        const [bg, fg] = HUES[hueOf(s.slug)];
-        const dot = s.dot || s.name[0];
-        if (s.pending) return `<button class="subject pending" type="button" data-pending="${esc(s.name)}"><span class="dot">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>${esc(s.note || '还在整理中')}</small></span><img class="nya-mini" src="${NYA}" alt="" width="48" height="46"></button>`;
-        const p = loadProgress(s.slug), done = Object.keys(p.a).length, total = s.scored || s.quiz, pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
-        return `<a class="subject" href="#${s.slug}"><span class="dot${dot.length > 1 ? ' two' : ''}" style="background:${bg};color:${fg}">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>考点卡 ${s.cards} 张，选择题 ${s.quiz} 道${done ? `，已刷 ${pct}%` : ''}</small><span class="bar"><i style="width:${pct}%;background:${bg}"></i></span></span>${icon('right', 'style="color:var(--muted)"')}</a>`;
-      }).join('')}</div>
+        <div class="rh-list">${dueBtns(dues)}</div></div>` : ''}
+      <div class="subjects">${subs.map(subjectHTML).join('')}</div>
+      ${past.length ? `<details class="past"><summary><span>🎓 已考完 <span class="num">${past.length}</span> 科</span><small>${esc(past.map(s => s.name).join('、'))}</small>${icon('chev', 'class="i chev"')}</summary>
+        ${pastDues.length ? `<div class="past-due"><small>到期错题</small><div class="rh-list">${dueBtns(pastDues)}</div></div>` : ''}
+        <div class="subjects">${past.map(subjectHTML).join('')}</div></details>` : ''}
       <button class="dayend-cta" type="button" id="dayEnd"><span class="ico">🌙</span><span class="t"><strong>今日收工</strong><small>看看今天刷了多少，截图留念</small></span>${icon('right')}</button>
       ${footHTML('')}</div>`;
     bindFoot('');
@@ -603,11 +656,13 @@
       $('#retry').onclick = () => renderSubject(slug);
       return;
     }
+    d.chapters.sort((a, b) => !!b.appendix - !!a.appendix); // 速记表（附录）放在考点卡最上面（2026-10-30）
     S = { slug, d, p: loadProgress(slug), list: [], cur: 0, search: '', star: 0, cardView: '', deck: null, open: new Set(), qMap: Object.fromEntries(d.quiz.map(q => [q.id, q])) };
     if (!S.p.f) S.p.f = { ch: '', src: '', mode: '', stop: false };
     document.body.dataset.subject = slug;
     document.body.dataset.hue = hueOf(slug);
     document.title = `${d.name} · 复习资料`;
+    // 神经生物学还是草稿：每次点进来提醒一下
     const chars = [...d.name].map((c, i) => `<span class="ch" style="--i:${i}">${esc(c)}</span>`).join('');
     const ex = d.exam, last = S.p.examLast;
     app.innerHTML = `<div class="wrap">
@@ -680,7 +735,7 @@
   /* ───── 页头彩蛋 ───── */
   function bindHeroEggs() {
     const hero = $('#hero');
-    const PAL = [null, ['var(--c)', 'var(--y)', 'var(--b)', 'var(--m)', '#3D0A0A'], ['var(--m)', 'var(--p)', 'var(--y)', 'var(--c)', '#0B3D2E'], ['var(--b)', 'var(--y)', 'var(--c)', 'var(--y)', '#0B2540'], ['var(--y)', 'var(--c)', 'var(--b)', 'var(--m)', '#1E1E24'], ['var(--p)', 'var(--m)', 'var(--y)', 'var(--c)', '#fff']];
+    const PAL = [null, ['var(--c)', 'var(--y)', 'var(--b)', 'var(--m)', '#3D0A0A'], ['var(--m)', 'var(--p)', 'var(--y)', 'var(--c)', '#0B3D2E'], ['var(--b)', 'var(--y)', 'var(--c)', 'var(--y)', '#0B2540'], ['var(--y)', 'var(--c)', 'var(--b)', 'var(--m)', '#1E1E24'], ['var(--p)', 'var(--m)', 'var(--y)', 'var(--c)', '#1F1240']];
     let pal = 0, taps = [];
     hero.addEventListener('click', e => {
       if (e.target.closest('#title,#streak,#blob3')) return;
@@ -791,7 +846,10 @@
     };
     let tm;
     const q = $('#q');
-    q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { S.search = q.value.trim(); $('#qClear').hidden = !S.search; applyCardFilter(); searchEgg(S.search); }, 180); });
+    // 拼音还没选字时（isComposing）不搜，免得拿“zhong”这种半截字母去筛；选完字由 compositionend 补一次
+    const runSearch = () => { clearTimeout(tm); tm = setTimeout(() => { S.search = q.value.trim(); $('#qClear').hidden = !S.search; applyCardFilter(); searchEgg(S.search); }, 180); };
+    q.addEventListener('input', e => { if (!e.isComposing) runSearch(); });
+    q.addEventListener('compositionend', runSearch);
     $('#qClear').onclick = () => { q.value = ''; S.search = ''; $('#qClear').hidden = true; applyCardFilter(); q.focus(); };
     // 用 onclick 覆盖，不用 addEventListener：#panel 换栏目时不重建，叠加的处理会让点击生效好几次（r16）
     panel.onclick = e => {
@@ -980,7 +1038,7 @@
   function buildList() {
     if (S.round) { const i = S.round.ids.indexOf(S.list[S.cur]); S.list = S.round.ids.slice(); S.cur = i < 0 ? 0 : i; return; }
     const f = S.p.f, wrong = new Set(S.p.wrong), due = new Set(f.mode === 'due' ? dueIds(S.p, S.qMap) : []);
-    S.list = S.d.quiz.filter(q => (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt)
+    S.list = S.d.quiz.filter(q => (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && (!f.zd || q.zd) && (!f.hz || q.hz)
       && (f.mode !== 'wrong' || wrong.has(q.id)) && (f.mode !== 'fresh' || !S.p.a[q.id]) && (f.mode !== 'due' || due.has(q.id))).map(q => q.id);
     if (f.rand) shuffle(S.list, f.rand);
     const i = S.list.indexOf(S.p.last);
@@ -1044,6 +1102,8 @@
         <span class="sel"><select id="fCh" aria-label="按章节筛选"><option value="">全部章节</option>${chs.map(([id, t, n]) => `<option value="${esc(id)}"${f.ch === id ? ' selected' : ''}>${esc(id)} ${esc(t)}（${n}）</option>`).join('')}</select></span>
         ${srcs.length > 1 ? `<span class="sel"><select id="fSrc" aria-label="按来源筛选"><option value="">全部来源</option>${srcs.map(s => `<option${f.src === s ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></span>` : ''}
         ${sts.length > 1 ? `<span class="sel"><select id="fSt" aria-label="按可信度筛选"><option value="">全部可信度</option>${sts.map(([k, t, n]) => `<option value="${k}"${f.stt === k ? ' selected' : ''}>${t}（${n}）</option>`).join('')}</select></span>` : ''}
+        ${d.quiz.some(q => q.zd) ? `<button class="chip" type="button" id="fZd" aria-pressed="${!!f.zd}">🎯 老师重点</button>` : ''}
+        ${d.quiz.some(q => q.hz) ? `<button class="chip" type="button" id="fHz" aria-pressed="${!!f.hz}">🎙️ 互助角</button>` : ''}
         <button class="chip" type="button" data-mode="fresh" aria-pressed="${f.mode === 'fresh'}">没做过的</button>
         <button class="chip" type="button" data-mode="wrong" aria-pressed="${f.mode === 'wrong'}">错题本</button>
         ${nDue || f.mode === 'due' ? `<button class="chip" type="button" data-mode="due" aria-pressed="${f.mode === 'due'}">📅 今日复习 <span class="n num" id="nDue">${nDue}</span></button>` : ''}
@@ -1072,6 +1132,8 @@
       toast(f.mode === 'wrong' ? `只看错题：${S.list.length} 道 📕` : f.mode === 'due' ? `今日复习：${S.list.length} 道 📅 做完一道少一道。` : f.mode === 'fresh' ? `只看没做过的：${S.list.length} 道 ✏️` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 });
       flash($('#quiz'));
     });
+    $('#fZd') && ($('#fZd').onclick = e => { f.zd = !f.zd; e.currentTarget.setAttribute('aria-pressed', f.zd); refilter(); toast(f.zd ? `老师划的重点相关：${S.list.length} 道 🎯` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 }); flash($('#quiz')); });
+    $('#fHz') && ($('#fHz').onclick = e => { f.hz = !f.hz; e.currentTarget.setAttribute('aria-pressed', f.hz); refilter(); toast(f.hz ? `互助角讲到的考点：${S.list.length} 道 🎙️` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 }); flash($('#quiz')); });
     $('#fStop').onclick = e => { f.stop = !f.stop; e.currentTarget.setAttribute('aria-pressed', f.stop); refilter(); if (f.stop) toast('不计分的题，题目本身有问题，看看相关知识就好，不算对错 🤔', { ms: 4200 }); };
     $('#fRand').onclick = e => {
       f.rand = f.rand ? 0 : (Math.floor(Math.random() * 2147483646) + 1);
@@ -1292,7 +1354,7 @@
   function goQuiz(id) {
     const q = S.d.quiz.find(x => x.id === id); if (!q) return;
     const f = S.p.f;
-    const fits = (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && !f.mode;
+    const fits = (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && (!f.zd || q.zd) && (!f.hz || q.hz) && !f.mode;
     if (!fits) S.p.f = { ch: '', src: '', mode: '', stop: q.st === 'stop' || f.stop, rand: f.rand || 0 };
     S.p.last = id; save();
     setTab(2, false);
@@ -1320,6 +1382,7 @@
       ${sj.groups.map(g => `<h2 class="group-title">${esc(g.title)}</h2>${g.note ? `<div class="group-note md">${g.note}</div>` : ''}
         <div class="sq-list">${g.items.map(it => `<article class="sq${got.has(it.id) ? ' got' : ''}" data-id="${esc(it.id)}">
           ${it.id ? `<span class="sid num">${esc(it.id)}</span>` : ''}<h3>${esc(it.title)}</h3>
+          ${it.q ? `<div class="md sq-q">${it.q}</div>` : ''}
           <button class="btn btn-ghost reveal" type="button">${icon('eye')}先背一遍，再点开看答案</button>
           <div class="ans"><div class="md">${it.html}</div>
             <div class="acts"><button class="btn btn-ghost sm" type="button" data-fold>收起答案</button>${it.id ? `<button class="btn sm ${got.has(it.id) ? 'btn-ok' : 'btn-ghost'}" type="button" data-got>${got.has(it.id) ? '✓ 背会了' : '我背会了'}</button>` : ''}</div></div>
@@ -1349,7 +1412,7 @@
   /* ═════════════ 自主期末测试 ═════════════ */
   const examEl = $('#exam');
   let E = null; // 当前测试
-  const examKey = () => progressKey(S.slug) + ':exam';
+  const examKey = () => progressKey(S.slug) + ':exam' + (S.d?.exam?.ver ? ':' + S.d.exam.ver : ''); // 卷子改过题号就换 ver，旧作答不套用
   function choiceQs(ex) { return ex.parts.flatMap(p => p.qs.filter(q => q.opts.length).map(q => ({ q, score: p.score || 1 }))); }
   function openExamStart() {
     hideVerdict();
@@ -1393,7 +1456,7 @@
       <div class="efoot" id="exFoot"><div class="wrap">
         <button class="btn btn-ghost" type="button" id="exGrid">${icon('grid')}答题卡</button>
         <button class="btn btn-p" type="button" id="exSubmit">交卷</button></div></div>`;
-    examEl.classList.add('on'); document.body.style.overflow = 'hidden'; pushLayer();
+    rememberFocus(); examEl.classList.add('on'); document.body.style.overflow = 'hidden'; pushLayer();
     paintExam();
     // 回到上次看到的位置；滚动时记下来
     const eb = $('#ebody');
@@ -1528,6 +1591,7 @@
     addEventListener('hashchange', route);
     route();
     if (!prefs.welcomed) setTimeout(() => showWelcome(true), 500);
+    else if (prefs.news !== NEWS.id && fmtDay(new Date()) < NEWS.until) setTimeout(showNews, 500);
     else nightCheck();
     // 离线包跟着版本更新
     if (prefs.offline === 'yes' && prefs.offlineV !== V) enableOffline(true);
