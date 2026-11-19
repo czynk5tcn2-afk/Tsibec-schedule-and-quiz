@@ -16,7 +16,7 @@
   <link rel="icon" href="/icons/favicon-v3.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-v3.png">
   <title>课程表</title>
-  <script src="/pwa-v4.js?v=xk28-20261030" defer></script>
+  <script src="/pwa-v4.js?v=xk30-20261118" defer></script>
   <style>
 :root{color-scheme: light;
       --bg: #f4f6fa;
@@ -912,6 +912,68 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
 .exam-placeholder div.exam-orb{display:inline-block;animation:easterHero .78s ease-out .24s both}
 .empty-emoji{display:inline-block;animation:easterHero .78s ease-out .1s both}
 @media (prefers-reduced-motion:reduce){.dialog-card.easter-pop .mood-hero,.dialog-card.free-pop .mood-hero,.dialog-card.easter-pop .mood-hero.boing,.exam-placeholder div.exam-orb,.empty-emoji{animation:none}}
+
+/* ════════════ 小克版 r29 · 美化 ════════════ */
+:root{--now:#E8336D;--exam-1:#FFE3EC;--exam-1-line:#FFC2D4;--exam-1-ink:#B4204F;--exam-2:#FF9DBA;--exam-2-ink:#5C0A24}
+@media (prefers-color-scheme:dark){:root{--now:#FF5C8A;--exam-1:#3A1525;--exam-1-line:#5A2238;--exam-1-ink:#FF9DBA;--exam-2:#7A1F3F;--exam-2-ink:#FFE3EC}}
+:root.dark-field{--now:#FF5C8A;--exam-1:#3A1525;--exam-1-line:#5A2238;--exam-1-ink:#FF9DBA;--exam-2:#7A1F3F;--exam-2-ink:#FFE3EC}
+/* 现在线：横穿本周的虚线，今天一列实线 + 圆点，左边标时间 */
+.now-row,.now-today,.now-time{position:relative;z-index:4;pointer-events:none}
+.now-row i,.now-today i,.now-time i{position:absolute;left:0;right:0;top:var(--f)}
+.now-row i{border-top:1.5px dashed color-mix(in srgb,var(--now) 45%,transparent);transform:translateY(-.75px)}
+.now-today i{height:3px;border-radius:3px;background:var(--now);transform:translateY(-1.5px)}
+.now-today i::before{content:"";position:absolute;left:-5px;top:-3.5px;width:10px;height:10px;border-radius:50%;background:var(--now);box-shadow:0 0 0 3px var(--surface)}
+.now-time i{left:2px;right:2px;transform:translateY(-50%);border-radius:6px;background:var(--now);color:#fff;font-style:normal;font-size:10px;font-weight:760;line-height:1.7;text-align:center;font-variant-numeric:tabular-nums}
+/* 正在上的课：浅色随时间往下填满 + “剩几分”；一小时内要上的课：外圈描边 + “几分后” */
+.course-fill{position:absolute;left:0;top:0;width:100%;height:var(--done,0%);background:color-mix(in srgb,var(--card-bg) 22%,transparent);pointer-events:none;transition:height .6s}
+.course-chip{position:relative;display:inline-block;margin-top:2px;padding:0 5px;border-radius:6px;font-size:10px;font-weight:760;line-height:1.6;white-space:nowrap;background:var(--card-ink);color:var(--card-bg)}
+.course.is-now .course-chip{background:var(--card-bg);color:var(--card-ink)}
+.course.is-now .course-visual{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--card-ink),0 8px 20px -6px var(--card-ink)}
+.course.is-soon .course-visual{box-shadow:inset 0 0 0 2px var(--card-ink),0 0 0 2px var(--surface),0 0 0 3.5px color-mix(in srgb,var(--card-ink) 55%,transparent)}
+/* 打开页面时：星期先落下，课程卡从左到右、从上到下弹进来 */
+.schedule.entering .course{animation:enterPop .5s cubic-bezier(.25,1.35,.45,1) both;animation-delay:calc(120ms + var(--enter-d,0) * 50ms)}
+.schedule.entering .day-head{animation:enterDrop .4s cubic-bezier(.25,1.3,.45,1) both}
+.schedule.entering .day-head:nth-child(3){animation-delay:40ms}.schedule.entering .day-head:nth-child(4){animation-delay:80ms}.schedule.entering .day-head:nth-child(5){animation-delay:120ms}.schedule.entering .day-head:nth-child(6){animation-delay:160ms}
+.schedule.entering .free{animation:enterFade .5s .5s both}
+@keyframes enterPop{from{opacity:0;transform:translateY(14px) scale(.82)}}
+@keyframes enterDrop{from{opacity:0;transform:translateY(-10px)}}
+@keyframes enterFade{from{opacity:0}}
+/* 实验课：同色斜纹，不靠颜色也认得出 */
+.course[data-course-name$="实验"] .course-visual{background:repeating-linear-gradient(-45deg,transparent 0 7px,color-mix(in srgb,var(--card-ink) 13%,transparent) 7px 9px),var(--card-bg)}
+.course.is-now[data-course-name$="实验"] .course-visual{background:repeating-linear-gradient(-45deg,transparent 0 7px,color-mix(in srgb,var(--card-bg) 16%,transparent) 7px 9px),var(--card-ink)}
+/* 没课的半天 / 整天 */
+.free{z-index:1;margin:6px 4px;border-radius:11px;border:1.5px dashed var(--line);background:var(--surface-soft);display:grid;place-items:center;color:var(--faint);font-size:11.5px;font-weight:650;text-align:center;line-height:1.5;padding:4px;pointer-events:none}
+.free.day{writing-mode:vertical-rl;letter-spacing:.3em}
+/* 课表里的考试（r30）：日期下标“考试”，考试时段放一张粉色卡 */
+.day-head.has-exam{background:var(--exam-1);border-radius:10px;box-shadow:inset 0 0 0 1px var(--exam-1-line)}
+.day-head.has-exam small{color:var(--exam-1-ink);font-weight:700}
+.day-exam{margin-left:3px;font-style:normal;font-weight:800}
+.day-head.has-exam.over{opacity:.6}
+.exam-mark{z-index:2;margin:4px;border-radius:12px;border:2px solid var(--exam-1-line);background:var(--exam-1);color:var(--exam-1-ink);display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 7px;text-align:left;font:inherit;cursor:pointer;min-width:0;overflow:hidden}
+.exam-mark b{font-size:11px;font-weight:800;letter-spacing:.06em}
+.exam-mark strong{font-size:13px;font-weight:780;line-height:1.25;word-break:keep-all}
+.exam-mark span{font-size:11px;font-weight:650;opacity:.85;font-variant-numeric:tabular-nums}
+.exam-mark.over{opacity:.5}
+.schedule.entering .exam-mark{animation:enterFade .5s .4s both}
+/* 考试周条 + 本周考试标签 */
+.week-exam{margin-left:8px;margin-right:auto;padding:1px 8px;border-radius:999px;background:var(--exam-1);color:var(--exam-1-ink);font-style:normal;font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.exam-weeks{display:flex;align-items:stretch;gap:8px;margin:0 0 12px}
+.ew-count{flex:none;display:flex;flex-direction:column;justify-content:center;min-width:76px;padding:6px 10px;border-radius:14px;background:linear-gradient(160deg,var(--exam-1),var(--surface) 90%);border:1px solid var(--exam-1-line);color:var(--exam-1-ink);line-height:1.2}
+.ew-count b{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums}
+.ew-count small{font-size:12px;font-weight:700;margin-left:2px}
+.ew-count span{display:block;margin-top:2px;font-size:11px;font-weight:650;color:var(--text-soft);white-space:nowrap}
+.ew-list{position:relative;flex:1;min-width:0;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px}
+.ew-list::-webkit-scrollbar{display:none}
+.ew{flex:none;min-width:58px;padding:6px 6px 7px;border-radius:13px;background:var(--surface);border:1px solid var(--line);text-align:center;font:inherit;color:var(--muted);line-height:1.3;cursor:pointer}
+.ew b{display:block;font-size:12.5px;font-weight:760;color:var(--text)}
+.ew span{display:block;font-size:10.5px;font-weight:650;white-space:nowrap}
+.ew span.done{text-decoration:line-through;opacity:.6}
+.ew.h1{background:var(--exam-1);border-color:var(--exam-1-line);color:var(--exam-1-ink)}
+.ew.h2{background:var(--exam-2);border-color:var(--exam-2);color:var(--exam-2-ink)}.ew.h2 b{color:var(--exam-2-ink)}
+.ew.cur b::after{content:" · 本周";color:var(--primary-strong);font-size:10px}
+.ew.sel{box-shadow:0 0 0 2px var(--primary)}
+.ew:active{transform:scale(.96)}
+@media (prefers-reduced-motion:reduce){.schedule.entering .course,.schedule.entering .day-head,.schedule.entering .free{animation:none}.course-fill{transition:none}}
 </style>
 </head>
 <body>
@@ -948,8 +1010,9 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       </div>
     </div>
     <div class="weekline">
-      <span id="weekRange"></span>
+      <span id="weekRange"></span><em class="week-exam" id="weekExam" hidden></em>
     </div>
+    <div class="exam-weeks" id="examWeeks" hidden></div>
     <p id="weekendHint" hidden style="margin:0 2px 12px;color:#687993;font-size:12px;line-height:1.6">本周有周末课程；横向滑动查看，使用上方箭头切周。</p>
     <div class="schedule-shell" id="scheduleShell">
       <div class="schedule-track" id="scheduleTrack">
@@ -992,7 +1055,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
   <script>
     const SEMESTER = { firstWeekStartDate: "2026-08-24", totalWeeks: 20 };
     // 资源版本号：发版时与 sw.js 的 V、上方 pwa-v4.js 的 ?v= 一起改。
-    const ASSET_V = "xk28-20261030";
+    const ASSET_V = "xk30-20261118";
 
     // 作息时间（北京时间）：第 N 节 = CLASS_TIMES[N-1] = [上课, 下课]。
     // 第 9–10 节在晚上，目前没有课，课表上不显示这一行；以后有晚课再加。
@@ -1026,7 +1089,10 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
     // 考试安排：{ course, date:"YYYY-MM-DD", time, place, note }。数组为空时考试页显示占位文案。
     const EXAMS = [
       { course:"高等数学", date:"2026-12-28", time:"09:00—11:00", place:"教学楼A101", note:"带计算器" },
-      { course:"大学英语", date:"2027-01-04", time:"14:00—16:00", place:"教学楼B203", note:"" }
+      { course:"大学英语", date:"2027-01-04", time:"14:00—16:00", place:"教学楼B203", note:"" },
+      { course:"思想道德与法治", date:"2026-11-24", time:"14:00—15:40", place:"教学楼B105", note:"开卷" },
+      { course:"线性代数", date:"2026-12-11", time:"15:15—16:40", place:"教学楼A101", note:"" },
+      { course:"程序设计", date:"2027-01-05", time:"09:00—11:00", place:"实验楼C305", note:"机考" }
     ];
 
     // 演示模式：打开时自动把“这周”当成第 7 周，考试排在两三周后，任何时候打开都有内容可看。
@@ -1036,7 +1102,9 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       const t = new Date(Date.now() + 8 * 3600000), dow = t.getUTCDay() || 7;
       const day = n => new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + n)).toISOString().slice(0, 10);
       SEMESTER.firstWeekStartDate = day(-(dow - 1) - 42);
-      EXAMS[0].date = day(9); EXAMS[1].date = day(16);
+      // 已考完一门、这周五一门（课表里会出现考试卡）、最后一周两门（考试周条颜色更深）
+      EXAMS[0].date = day(9); EXAMS[1].date = day(16); EXAMS[2].date = day(-6);
+      EXAMS[3].date = day(5 - dow); EXAMS[4].date = day(17);
     }
 
     const days = ["周一","周二","周三","周四","周五","周六","周日"];
@@ -1999,7 +2067,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         if (upcoming) {
           const days = examDaysLeft(upcoming);
           title.textContent = days === 0 ? `今天考${upcoming.course}，加油` : days === 1 ? `明天考${upcoming.course}` : `距${upcoming.course}还有 ${days} 天`;
-          note.textContent = `本学期共 ${exams.length} 门${doneCount ? ` · 已考完 ${doneCount} 门` : ""}，按时间先后排好了`;
+          note.textContent = `本学期共 ${exams.length} 门${doneCount ? ` · 已考完 ${doneCount} 门，放在最下面` : "，按时间先后排好了"}`;
         } else if (doneCount === exams.length) {
           title.textContent = "考试全部结束 🎉";
           note.textContent = `本学期 ${exams.length} 门都考完了，辛苦了`;
@@ -2014,7 +2082,9 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         summary.append(title, note, hourLine);
         const list = document.createElement("div");
         list.className = "exam-list";
-        exams.forEach((exam, index) => {
+        // 考完的挪到最下面（r30），各自仍按时间先后
+        const isOver = exam => (examDaysLeft(exam) ?? 0) < 0;
+        [...exams.filter(e => !isOver(e)), ...exams.filter(isOver)].forEach((exam, index) => {
           const palette = palettes[exam.course] || fallbackPalette;
           const item = document.createElement(interactive ? "button" : "div");
           if (interactive) item.type = "button";
@@ -2242,6 +2312,15 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       });
       const selectedIsCurrent = currentWeekInSemester && week === currentWeek;
       const todayDay = now.getDay() || 7;
+      // 这周显示出来的那几天里的考试（r30）
+      const weekExams = sortedExams().filter(exam => examWeekOf(exam) === week).map(exam => {
+        const day = new Date(`${exam.date}T00:00:00`).getDay() || 7, t = examTimes(exam);
+        const rows = t ? [0,1,2,3].filter(r => {
+          const from = new Date(`${exam.date}T${CLASS_TIMES[r*2][0]}:00`), to = new Date(`${exam.date}T${CLASS_TIMES[r*2+1][1]}:00`);
+          return t.start < to && t.end > from;
+        }) : [];
+        return { exam, day, rows, over: (examDaysLeft(exam) ?? 0) < 0 };
+      }).filter(item => item.day <= visibleDays.length);
 
       const corner = document.createElement("div");
       corner.className = "cell";
@@ -2256,6 +2335,8 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         head.style.gridColumn = String(index + 2);
         head.style.gridRow = "1";
         head.innerHTML = `<span>${day}</span><small>${fmt(weekDates[index])}</small>`;
+        const headExam = weekExams.find(item => item.day === index + 1);
+        if (headExam) { head.classList.add("has-exam"); if (headExam.over) head.classList.add("over"); head.querySelector("small").append(el("em", "day-exam", "考")); }
         root.append(head);
         if (isToday) {
           const shade = document.createElement("div");
@@ -2295,6 +2376,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         card.style.gridColumn = String(day + 1);
         card.style.gridRow = `${Math.floor((start-1)/2)+2} / span ${Math.ceil((end-start+1)/2)}`;
         card.dataset.waveRow = String(Math.floor((start-1)/2)+2);
+        card.style.setProperty("--enter-d", String(day - 1 + Math.floor((start-1)/2) * 1.5));
         card.dataset.waveCol = String(day + 1);
         card.dataset.courseName = course[0];
         card.dataset.courseDay = String(day);
@@ -2318,9 +2400,41 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         card.addEventListener("click", () => openCourse(course, card));
         root.append(card);
       });
+      weekExams.forEach(({ exam, day, rows, over }) => {
+        if (!rows.length) return; // 晚上的考试课表里没有那一行，只在日期下标“考试”
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `exam-mark${over ? " over" : ""}`;
+        card.style.gridColumn = String(day + 1);
+        card.style.gridRow = `${rows[0] + 2} / span ${rows.length}`;
+        card.setAttribute("aria-label", `${exam.course}考试，${exam.time}，${exam.place || "地点待定"}${over ? "，已考完" : ""}`);
+        card.append(el("b", "", over ? "已考完" : "考试"), el("strong", "", shortNames[exam.course] || exam.course), el("span", "", (exam.time || "").split("—")[0]), el("span", "", exam.place || ""));
+        card.addEventListener("click", () => document.getElementById("openExamModule").click());
+        root.append(card);
+      });
+      // 没课的半天 / 整天写一句（r29）：只在这周有课时标，空一节的不标，免得满屏都是字；考试时段算占用（r30）
+      if (visible.length || weekExams.length) visibleDays.forEach((_, index) => {
+        const taken = new Set();
+        weekExams.filter(item => item.day === index + 1).forEach(item => item.rows.forEach(r => taken.add(r)));
+        visible.filter(c => c[2] === index + 1).forEach(c => { for (let r = Math.floor((c[3]-1)/2); r <= Math.floor((c[4]-1)/2); r++) taken.add(r); });
+        const block = (row, span, text, cls) => {
+          const box = document.createElement("div");
+          box.className = `free ${cls}`;
+          box.setAttribute("aria-hidden", "true");
+          box.style.gridColumn = String(index + 2);
+          box.style.gridRow = `${row + 2} / span ${span}`;
+          box.innerHTML = cls === "half" ? text.replace("没课", "<br>没课") : text;
+          root.append(box);
+        };
+        if (!taken.size) block(0, 4, "全天没课", "day");
+        else {
+          if (!taken.has(0) && !taken.has(1)) block(0, 2, "上午没课", "half");
+          if (!taken.has(2) && !taken.has(3)) block(2, 2, "下午没课", "half");
+        }
+      });
       if (isThisWeek) syncNowCards(root);
 
-      if (!visible.length) {
+      if (!visible.length && !weekExams.length) {
         const empty = document.createElement("div");
         empty.className = "empty current-empty";
         empty.setAttribute("aria-label", `第${week}周暂时没有课程`);
@@ -2392,6 +2506,11 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
         }
       });
       renderSchedule(roots[1], selectedWeek, { locateToday: Boolean(options.locateToday), isCenter: true });
+      // 打开页面时课程卡一张张弹进来（r29），切周不播
+      if (options.enter && !reduceMotion && !isShowcaseOn()) {
+        roots[1].classList.add("entering");
+        setTimeout(() => roots[1].classList.remove("entering"), 1500);
+      }
       updateHeader({ animate: options.animateHeader !== false });
       applyZoom();
       syncPageAccessibility();
@@ -2426,6 +2545,33 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       todayButton.classList.toggle("is-current", currentWeekInSemester && selectedWeek === currentWeek);
       todayButton.disabled = !currentWeekInSemester;
       document.getElementById("weekendHint").hidden = !hasWeekendCourses(selectedWeek);
+      renderExamWeeks();
+    }
+    // 考试周条（r29）：从本周排到最后一场考试那周，有考试的周染粉色，一周两场更深，考完的划掉；点一下跳到那周
+    function examWeekOf(exam) { const d = new Date(`${exam.date}T00:00:00`); return Number.isNaN(d.getTime()) ? null : weekAt(d); }
+    function renderExamWeeks() {
+      const box = document.getElementById("examWeeks"), tag = document.getElementById("weekExam");
+      const exams = sortedExams().filter(exam => examWeekOf(exam) != null);
+      const inWeek = week => exams.filter(exam => examWeekOf(exam) === week);
+      const here = inWeek(selectedWeek);
+      tag.hidden = !here.length;
+      tag.textContent = here.length ? `本周${here.every(exam => (examDaysLeft(exam) ?? 0) < 0) ? "考过" : "考"} ${here.map(exam => `${shortNames[exam.course] || exam.course} ${humanDate(new Date(`${exam.date}T00:00:00`))}`).join("、")}` : "";
+      const upcoming = nextExam(exams);
+      if (!upcoming) { box.hidden = true; return; }
+      const from = Math.max(1, Math.min(currentWeekInSemester ? currentWeek : 1, examWeekOf(upcoming)));
+      const to = Math.max(...exams.map(examWeekOf));
+      const left = examDaysLeft(upcoming);
+      let html = `<div class="ew-count"><div><b>${left === 0 ? "今天" : left}</b>${left === 0 ? "" : "<small>天</small>"}</div><span>${left === 0 ? "" : "后"}考${shortNames[upcoming.course] || upcoming.course}</span></div><div class="ew-list">`;
+      for (let week = from; week <= to; week++) {
+        const list = inWeek(week), heat = list.length > 1 ? " h2" : list.length ? " h1" : "";
+        const names = list.map(exam => `<span${(examDaysLeft(exam) ?? 0) < 0 ? ' class="done"' : ""}>${shortNames[exam.course] || exam.course}</span>`).join("");
+        html += `<button type="button" class="ew${heat}${week === selectedWeek ? " sel" : ""}${currentWeekInSemester && week === currentWeek ? " cur" : ""}" data-week="${week}" aria-label="第${week}周${list.length ? `，考${list.map(exam => exam.course).join("、")}` : ""}"><b>${week} 周</b>${names || "<span>没考试</span>"}</button>`;
+      }
+      box.innerHTML = html + "</div>";
+      box.hidden = false;
+      box.querySelectorAll(".ew").forEach(button => button.onclick = () => slideToWeek(Number(button.dataset.week)));
+      const list = box.querySelector(".ew-list"), sel = box.querySelector(".ew.sel");
+      if (sel) list.scrollLeft = sel.offsetLeft - (list.clientWidth - sel.offsetWidth) / 2;
     }
     function updateOverflow() {
       requestAnimationFrame(() => {
@@ -2670,6 +2816,7 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
       const state = classStateAt(beijingNow()), weekday = now.getDay() || 7;
       (only ? [only] : roots).forEach(root => {
         const live = currentWeekInSemester && root.dataset.week === String(currentWeek);
+        paintNowLine(root, state, weekday, live);
         root.querySelectorAll(".course").forEach(card => {
           let isNow = false, done = false;
           if (live && Number(card.dataset.courseDay) === weekday) {
@@ -2679,9 +2826,52 @@ html.dark-field body.optical-on .now-strip{background:rgba(26,17,41,.72)}
           }
           card.classList.toggle("is-now", isNow);
           card.classList.toggle("is-done", done);
+          // 正在上：卡片里的浅色随时间往下填满，标“剩几分”；一小时内要上：描边，标“几分后”（r29）
+          let chipText = "", soon = false;
+          if (live && Number(card.dataset.courseDay) === weekday) {
+            const start = minutesOf(CLASS_TIMES[card.dataset.courseStart-1][0]), end = minutesOf(CLASS_TIMES[card.dataset.courseEnd-1][1]);
+            if (isNow) { chipText = state.inLunch && state.current?.course[0] === card.dataset.courseName ? "午休" : `剩 ${end - state.t} 分`; card.style.setProperty("--done", ((state.t - start) / (end - start) * 100).toFixed(1) + "%"); }
+            else if (start > state.t && start - state.t <= 60 && state.next && minutesOf(CLASS_TIMES[state.next.course[3]-1][0]) === start) { soon = true; chipText = `${start - state.t} 分后`; }
+          }
+          card.classList.toggle("is-soon", soon);
+          const visual = card.querySelector(".course-visual");
+          let chip = visual?.querySelector(".course-chip");
+          if (chipText && visual) {
+            if (!chip) { chip = el("span", "course-chip"); visual.insertBefore(chip, visual.querySelector(".course-place")); }
+            chip.textContent = chipText;
+            if (!visual.querySelector(".course-fill")) visual.prepend(el("span", "course-fill"));
+          } else { chip?.remove(); visual?.querySelector(".course-fill")?.remove(); }
           if (card.dataset.courseLabel) card.setAttribute("aria-label", card.dataset.courseLabel + (isNow ? "，正在上课" : done ? "，已下课" : ""));
         });
       });
+    }
+    // 课表上的“现在”线（r29）：横穿本周，今天那一列是实线 + 圆点，左边时间轴标几点几分。
+    // 用三个格子元素放在对应那一大节的行里，线在行内的高度按时间比例算，课表缩放、行高变化都不用重算。
+    function paintNowLine(root, state, weekday, live) {
+      root.querySelectorAll(".now-row,.now-today,.now-time").forEach(node => node.remove());
+      const dayCount = root.classList.contains("has-weekend") ? 7 : 5;
+      const spans = periods.map(([a, b]) => [minutesOf(CLASS_TIMES[a-1][0]), minutesOf(CLASS_TIMES[b-1][1])]);
+      const t = state.t;
+      if (!live || weekday > dayCount || t < spans[0][0] - 30 || t > spans[spans.length-1][1] + 30) return;
+      let row = spans.length - 1, frac = 1;
+      for (let r = 0; r < spans.length; r++) {
+        if (t < spans[r][0]) { row = r; frac = 0; break; }
+        if (t <= spans[r][1]) { row = r; frac = (t - spans[r][0]) / (spans[r][1] - spans[r][0]); break; }
+      }
+      const add = (cls, col, html) => {
+        const node = document.createElement("div");
+        node.className = cls;
+        node.setAttribute("aria-hidden", "true");
+        node.style.gridColumn = col;
+        node.style.gridRow = String(row + 2);
+        node.style.setProperty("--f", (frac * 100).toFixed(2) + "%");
+        node.innerHTML = html;
+        root.append(node);
+      };
+      const hh = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+      add("now-row", "2 / -1", "<i></i>");
+      add("now-today", String(weekday + 1), "<i></i>");
+      add("now-time", "1", `<i>${hh}</i>`);
     }
     function nowCourseText(course) { return `${shortNames[course[0]] || course[0]} · ${shortPlace(course[1])}`; }
     function updateNowStrip() {
@@ -3015,7 +3205,7 @@ function initMobile() {
     initMobile();
     setModuleInteractive(examModule, false);
     setTrack(CENTER);
-    renderCarousel({ animateHeader: false });
+    renderCarousel({ animateHeader: false, enter: true });
     requestAnimationFrame(syncModuleHeight);
     scheduleDateRefresh();
     scheduleAutoEaster();

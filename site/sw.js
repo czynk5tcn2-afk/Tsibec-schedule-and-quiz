@@ -1,9 +1,9 @@
-// 课程表 Service Worker · 小克版 r28
+// 课程表 Service Worker · 小克版 r30
 // 规则：首页“网络优先”（联网时永远拿最新版，断网才用缓存）。
 //       JS/CSS 按“完整网址（含 ?v=版本号）”缓存：版本号变了 = 新网址 = 一定去网络拿，不会拿到旧文件。
 //       命中缓存时立即返回，同时在后台向服务器核对一次（ETag，没变只回 304）；
 //       万一发版忘了改版本号，下一次打开也会自动换成新文件，不再需要手动清缓存。
-const V='xk28-20261030';
+const V='xk30-20261118';
 const PREFIX='schedule-pwa-';
 const CACHE=PREFIX+V;
 const CORE=['/','/pwa-v4.js?v='+V,'/manifest.webmanifest','/icons/favicon-v3.svg'];
@@ -14,7 +14,7 @@ const NAV_TIMEOUT=4000;
 // 复习资料（r12）：同学点了“下载离线包”才建这个缓存；没建就全部走网络。
 // 按路径存（不带 ?v=），新版本联网时覆盖旧的；断网时用存下来的。
 const STUDY_CACHE='schedule-study';
-const isStudy=p=>p==='/study'||p==='/study.html'||p==='/study.css'||p==='/study.js'||p.startsWith('/study-data/')||p.startsWith('/study-img/');
+const isStudy=p=>p==='/study'||p==='/study.html'||p==='/study.css'||p==='/study.js'||p.startsWith('/study-data/')||p.startsWith('/study-img/')||p.startsWith('/fonts/');
 const studyKey=url=>url.pathname==='/study.html'?'/study':url.pathname;
 
 // 缓存键 = 路径 + 查询串（同一路径不同版本是不同条目）。
