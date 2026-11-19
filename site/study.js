@@ -7,7 +7,9 @@
   const V = document.documentElement.dataset.v || '';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // calm：系统要求减少动态效果，或者页脚里点了“动画少一点”（q13，prefs.calm）。用到的地方都现读这个变量
+  const sysCalm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let calm = sysCalm;
   const L5 = 'ABCDE';
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const icon = (id, extra = '') => `<svg class="i" ${extra}><use href="#i-${id}"/></svg>`;
@@ -15,6 +17,7 @@
   // ── 改成你自己的 ──
   const AUTHOR = '小克';            // 页面上署名的整理者
   const CONTACT = '告诉整理题目的人'; // 发现问题时找谁
+  const FONT = '/fonts/fredoka-num.woff2'; // 圆体数字（只有数字和 A–E 几个字，study.css 的 @font-face 用它）
   const NYA = '/study-img/nya-cry.jpg'; // “整理中”科目点开时的哭哭图（网络表情包）
 
   /* ───── 本机存储（失败时静默降级） ───── */
@@ -35,13 +38,63 @@
     get(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } },
     set(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} },
   };
-  const prefs = Object.assign({ welcomed: false, offline: '', offlineV: '', big: false }, store.get('study:prefs', {}));
+  // auto：答对自动下一题；cloze：考点卡挖空；tipX：“长按划掉选项”提示过没有（q11）
+  const prefs = Object.assign({ welcomed: false, offline: '', offlineV: '', big: false, auto: false, cloze: false, tipX: false, calm: false, sfx: false }, store.get('study:prefs', {}));
   const savePrefs = () => store.set('study:prefs', prefs);
+  calm = sysCalm || !!prefs.calm;
+
+  /* ───── 动效（q13 ①）：模拟一个弹簧，均匀取点写成 CSS linear()；不支持 linear() 的浏览器用 study.css 里的 cubic-bezier ───── */
+  function spring(k, c) {
+    let x = 0, v = 0, t = 0; const dt = 1 / 240, xs = [0];
+    while (t < 3) { v += (-k * (x - 1) - c * v) * dt; x += v * dt; t += dt; xs.push(x); if (t > .2 && Math.abs(x - 1) < .002 && Math.abs(v) < .02) break; }
+    const step = Math.max(1, Math.floor(xs.length / 44)), pts = [];
+    for (let i = 0; i < xs.length; i += step) pts.push(+xs[i].toFixed(3));
+    pts.push(1);
+    return { e: `linear(${pts.join(',')})`, d: Math.round(t * 1000) };
+  }
+  const HAS_LINEAR = !!window.CSS?.supports?.('animation-timing-function', 'linear(0, 1)');
+  const POP = HAS_LINEAR ? spring(300, 15) : { e: 'cubic-bezier(.3,1.4,.5,1)', d: 520 };
+  const SOFT = HAS_LINEAR ? spring(230, 27) : { e: 'cubic-bezier(.2,.9,.3,1)', d: 340 };
+  const OUT = 'cubic-bezier(.2,.8,.2,1)', IN = 'cubic-bezier(.5,0,.8,.4)';
+  { const R = document.documentElement.style; R.setProperty('--pop', POP.e); R.setProperty('--pop-d', POP.d + 'ms'); R.setProperty('--soft', SOFT.e); R.setProperty('--soft-d', SOFT.d + 'ms'); }
+  // 播一段 WAAPI 动画；动画少一点 / 浏览器不支持时什么都不做
+  const anim = (el, kf, o) => (!el || calm || !el.animate) ? null : el.animate(kf, Object.assign({ easing: POP.e, duration: POP.d }, o));
+  /* 音效和震动（q14 ⑬）：默认关，开关在刷题筛选和页脚（prefs.sfx）。声音在浏览器里现场合成，不用音频文件；iPhone 不支持震动 */
+  let ac = null;
+  function tone(f, dur, type = 'sine', g = .07, when = 0, to) {
+    if (!prefs.sfx) return;
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      if (ac.state === 'suspended') ac.resume();
+      const t = ac.currentTime + when, o = ac.createOscillator(), v = ac.createGain();
+      o.type = type; o.frequency.setValueAtTime(f, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+      v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(g, t + .012); v.gain.exponentialRampToValueAtTime(.0001, t + dur);
+      o.connect(v).connect(ac.destination); o.start(t); o.stop(t + dur + .02);
+    } catch (_) {}
+  }
+  const buzz = p => { if (prefs.sfx) try { navigator.vibrate?.(p); } catch (_) {} };
+  const sfx = {
+    right(n) { const b = 660 * Math.pow(2, Math.min(n, 12) / 12); tone(b, .12); tone(b * 1.5, .2, 'sine', .06, .07); buzz(10); },
+    wrong() { tone(200, .24, 'triangle', .12, 0, 105); buzz([18, 40, 18]); },
+    tick(k) { tone(1400 + k * 60, .04, 'square', .018); },
+    stamp() { tone(140, .16, 'square', .05, 0, 60); buzz(25); },
+    party() { [523, 659, 784, 1047].forEach((f, i) => tone(f, .22, 'triangle', .06, i * .08)); },
+    puff() { tone(420, .18, 'sine', .04, 0, 160); },
+  };
+  function toggleSfx() {
+    prefs.sfx = !prefs.sfx; savePrefs();
+    $$('[data-sfx]').forEach(b => b.setAttribute('aria-pressed', prefs.sfx)); refreshFoot();
+    if (prefs.sfx) { sfx.right(0); buzz(10); }
+    toast(prefs.sfx ? '音效和震动打开了 🔔 答对答错、揭晓成绩都有声音（iPhone 不会震）。' : '音效和震动关掉了 🔕', { bottom: true, ms: 2600 });
+  }
+  // 电脑宽屏（≥960，刷题左右分栏）：对错卡不浮在底部，贴在题目那一列下面（q14 ⑧）
+  const wideMQ = matchMedia('(min-width:960px)'), wide = () => wideMQ.matches;
   const progressKey = slug => 'study:' + slug;
   // fav / mem：考点卡收藏、记住了（r16，存卡片键 “章:编号”）
   // due / log：错题复习安排、每天的刷题记录（r20，见下面“错题隔天再出”“每天的记录”）
   const loadProgress = slug => {
-    const p = Object.assign({ a: {}, h: [], best: 0, wrong: [], got: [], tab: 0, last: '', f: null, exam: null, fav: [], mem: [], due: {}, log: {} }, store.get(progressKey(slug), {}));
+    // miss：每题错过几次（q11 顽固错题）；cdue：考点卡复习安排，同 due（q11 抽卡自评）；sp / sdue：主观题勾了哪几条要点、哪天再背（q11）
+    const p = Object.assign({ a: {}, h: [], best: 0, wrong: [], got: [], tab: 0, last: '', f: null, exam: null, fav: [], mem: [], due: {}, log: {}, miss: {}, cdue: {}, sp: {}, sdue: {} }, store.get(progressKey(slug), {}));
     for (const id of p.wrong) if (!p.due[id]) p.due[id] = [0, 0]; // r20 以前的错题：今天就能复习
     return p;
   };
@@ -57,6 +110,8 @@
   /* ───── 错题隔天再出（r20）：做错的题第二天出现在“今日复习”；复习时答对，再隔 3 天、7 天各出一次，都对就毕业。
      复习时又错了，从头来（明天再出）。due[题号] = [第几轮, 哪天起该复习]。 ───── */
   const GAPS = [1, 3, 7];
+  // 考点卡按艾宾浩斯遗忘曲线排（q21）：记住后隔 1、2、4、7、15 天各再抽一次，即第 2、4、8、15、30 天
+  const CGAPS = [1, 2, 4, 7, 15];
   const isDue = (p, id) => !!p.due[id] && p.due[id][1] <= Date.now();
   function schedWrong(p, id) { p.due[id] = [0, inDays(1)]; }
   function schedRight(p, id) {
@@ -64,7 +119,98 @@
     const st = p.due[id][0] + 1;
     if (st >= GAPS.length) delete p.due[id]; else p.due[id] = [st, inDays(GAPS[st])];
   }
+  // 题库更正过答案（q16 起），按现在的标答重算旧作答：改对的移出错题本，改错的放进错题本今天复习；
+  // 改成不计分的题保留作答，但移出错题本和复习安排（否则首页今日复习一直数着它）。返回 [重判几道, 是否有改动]
+  function regrade(p, qMap) {
+    let n = 0, dirty = false;
+    for (const id of Object.keys(qMap)) if (qMap[id].st === 'stop' && (p.due[id] || p.wrong.includes(id))) { delete p.due[id]; p.wrong = p.wrong.filter(x => x !== id); dirty = true; }
+    for (const [id, a] of Object.entries(p.a)) {
+      const q = qMap[id];
+      if (!q || q.st === 'stop' || !Array.isArray(a)) continue;
+      const ok = a[0] === q.ans ? 1 : 0;
+      if (a[1] === ok) continue;
+      a[1] = ok; n++;
+      if (ok) { p.wrong = p.wrong.filter(x => x !== id); delete p.due[id]; }
+      else { if (!p.wrong.includes(id)) p.wrong.push(id); p.due[id] = [0, 0]; }
+    }
+    return [n, dirty || n > 0];
+  }
   const dueIds = (p, qMap) => Object.keys(p.due).filter(id => isDue(p, id) && (!qMap || (qMap[id] && qMap[id].st !== 'stop')));
+  // 主观题按 1、3、7 天复习（q11），考点卡按 CGAPS（q21）：cdue[卡片键] / sdue[题号] = [第几轮, 哪天起该复习]
+  // 考前排期（q24）：有考试日期的科目，复习都要赶在考试前。due 第三位：2 = 为赶考试缩短或提前了，1 = 考前没空再排（考完才到期），3 = 考前回顾
+  const examLeft = slug => { const n = daysToExam(slug); return n == null || n < 0 ? null : n; };
+  const hashKey = k => { let h = 0; for (const ch of String(k)) h = (h * 31 + ch.charCodeAt(0)) | 0; return Math.abs(h); };
+  // 考前 3 天里给这张卡挑一天（按卡分散，免得全堆在考前一天）；from 是最早从第几天起（0 今天、1 明天），没得挑返回 null
+  function capFor(slug, key, from) {
+    const n = examLeft(slug); if (!n) return null;
+    const lo = Math.max(from, n - 3), hi = n - 1; if (lo > hi) return null;
+    return inDays(lo + hashKey(key) % (hi - lo + 1));
+  }
+  // 下一次复习：离考试近就缩短间隔（不超过剩余天数的一半，保证考前还能再过一遍），落到考试当天或之后的提前到考前 3 天
+  function nextDue(slug, key, g, st) {
+    const n = examLeft(slug); if (!n) return [st, inDays(g)];
+    const g2 = Math.min(g, Math.max(1, Math.floor((n - 1) / 2)));
+    if (g2 < n) return g2 < g ? [st, inDays(g2), 2] : [st, inDays(g)];
+    const c = capFor(slug, key, 1); return c ? [st, c, 2] : [st, inDays(g), 1];
+  }
+  // 实际哪天复习：q24 之前排到考试之后的，显示和统计时自动提前到考前 3 天
+  function dueAt(obj, k, slug = S?.slug) {
+    const v = obj[k]; if (!v) return Infinity;
+    const n = examLeft(slug); if (v[2] || n == null || v[1] < inDays(n)) return v[1];
+    return capFor(slug, k, 0) ?? v[1];
+  }
+  // 到期的（考完的科目不再提醒）
+  const dueKeys = (obj, slug = S?.slug) => examDone(slug) ? [] : Object.keys(obj || {}).filter(k => dueAt(obj, k, slug) <= Date.now());
+  // 三级打分（q22，考点卡和背诵共用）：k 0 没想起来 / 1 有点模糊 / 2 记住了；due 是复习安排，list 是“已记住 / 已背会”。
+  // 记住了：没排过的从明天排起，到期的进下一轮（全过就毕业），还没到期的不动；模糊和没想起来：明天重来，移出 list。返回 list 增减（给 logDay）
+  // q24：间隔按考试日期压缩（nextDue）；离考试 3 天以上毕业的，考前 3 天再排一次考前回顾
+  function rateMem(due, list, key, k, slug = S.slug) {
+    if (k === 2) {
+      const v = due[key];
+      if (!v) due[key] = nextDue(slug, key, CGAPS[0], 0);
+      else if (dueAt(due, key, slug) <= Date.now()) {
+        const st = v[0] + 1, c = st === CGAPS.length && examLeft(slug) > 3 ? capFor(slug, key, 1) : null;
+        if (st < CGAPS.length) due[key] = nextDue(slug, key, CGAPS[st], st); else if (c) due[key] = [st, c, 3]; else delete due[key];
+      }
+      if (list.includes(key)) return 0;
+      list.push(key); return 1;
+    }
+    const n = examLeft(slug); due[key] = n != null && n <= 1 ? [0, inDays(0)] : nextDue(slug, key, 1, 0); // 考前一天还没记住的，今天接着复习
+    const i = list.indexOf(key); if (i < 0) return 0;
+    list.splice(i, 1); return -1;
+  }
+  const dayText = t => t <= inDays(0) ? '今天' : t === inDays(1) ? '明天' : t === inDays(2) ? '后天' : (d => `${d.getMonth() + 1}/${d.getDate()} `)(dayBase(t));
+  // 卡片上的记忆状态（q22）：背到第几轮、哪天复习；q24 加考前提前、考前回顾、考前已复习完
+  function memTag(due, list, key, slug = S?.slug) {
+    const d = due[key], has = list.includes(key);
+    if (!d || examDone(slug)) return has ? '<span class="mtag m-ok">✓ 已记牢</span>' : '';
+    const t = dueAt(due, key, slug);
+    if (t <= Date.now()) return `<span class="mtag m-due">📅 今天该${d[2] === 3 ? '考前回顾' : '复习'}</span>`;
+    if (d[2] === 1) return `<span class="mtag m-ok">✓ 考前已复习完</span>`;
+    if (d[2] === 3) return `<span class="mtag m-on">🎯 考前回顾 · ${dayText(t)}</span>`;
+    const early = d[2] === 2 || t !== d[1] ? '⏰ 考前提前到' : '';
+    return has ? `<span class="mtag m-on">✅ 第 ${d[0] + 1}/${CGAPS.length} 轮 · ${early}${dayText(t)}复习</span>` : `<span class="mtag m-re">🤔 ${early}${dayText(t)}再来</span>`;
+  }
+  // 提示里说哪天再来（考前没空再排的说“考前已复习完”）
+  const againText = (v, verb) => v[2] === 1 ? '考前已经复习完了 ✓' : v[2] === 3 ? `五轮都过了，考前${dayText(v[1])}再回顾一次 🎯` : `${dayText(v[1])}${verb}`;
+  const miniRateHTML = attrs => `<span class="mini-rate" role="group" aria-label="给自己打分"><button class="mr r0" type="button" data-r="0" ${attrs}>😵 没想起来</button><button class="mr r1" type="button" data-r="1" ${attrs}>🤔 模糊</button><button class="mr r2" type="button" data-r="2" ${attrs}>✅ 记住了</button></span>`;
+  const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  // 一轮抽完的小结（q22）：各几张，明天要复习几张
+  function deckEndHTML(D, unit, due) {
+    const [miss, fuzzy, got] = D.n, tmr = inDays(1), nT = examDone(S.slug) ? 0 : Object.keys(due).filter(k => dueAt(due, k) <= tmr).length;
+    return `<div class="empty deck-end">${ART.deck}<b class="h">这一轮 ${D.keys.length} ${unit}抽完了！</b>${miss + fuzzy + got ? `记住了 ${got} ${unit}，有点模糊 ${fuzzy} ${unit}，没想起来 ${miss} ${unit}。` : ''}${nT ? `<br>📅 明天要复习 <b class="num">${nT}</b> ${unit}，已经按遗忘曲线排好了` : ''}<br>
+        <button class="btn btn-b" type="button" id="deckAgain">再洗一轮 🎲</button></div>`;
+  }
+  // 每科「考点卡怎么看」「这些题怎么背」末尾统一加的复习方法（q23，所有科目共用，新接的科目自动带上；原则见 复习机制.md）
+  const HOW_EBB = `<p><b>🧠 按遗忘曲线复习</b>：刚背会的东西过一两天最容易忘，所以背过的要隔几天再拿出来过一遍。</p>
+    <ul><li>每张卡、每道题背完给自己打分：<b>😵 没想起来</b> / <b>🤔 有点模糊</b> / <b>✅ 记住了</b>（抽卡时和列表里都能打）。</li>
+    <li>✅ 记住的会在第 <b>2、4、8、15、30</b> 天各再叫你复习一次，五轮都记得就算记牢了；复习时模糊或没想起来，就从明天重新排。</li>
+    <li>每天先点上面的 <b>📅 今天该复习</b> 把到期的过一遍，再背新的；首页「今日任务」也会列出各科要复习的。</li>
+    <li>卡片上写着背到第几轮、哪天复习。</li>
+    <li><b>⏰ 离考试近了会自动加密</b>：间隔不会超过离考试剩下天数的一半，排到考试之后的提前到考前 3 天（分散开，不堆在一天）；五轮都过了的，考前 3 天再来一次 <b>🎯 考前回顾</b>。考前 3 天抽卡多一个「⚡ 该复习的 + 不熟的」，先过这些；考完这科就不再提醒。</li></ul>`;
+  const HOW_CARD = `${HOW_EBB}<p><b>🎲 乱序抽卡</b>：先看标题回想内容，再翻开对照打分；没想起来的这一轮最后会再抽一次。</p>`;
+  const HOW_SUBJ = `${HOW_EBB}<p><b>🎲 乱序抽题</b>：先在心里（或纸上）把答案背一遍，再翻开对答案，写出来的要点点一下打勾：全勾上算记住了，勾了一部分算有点模糊，一条没勾算没想起来。</p>`;
+  const deckRender = () => (S.deck.kind === 'subj' ? renderSDeck : renderDeck)($('#panel'));
 
   /* ───── 每天的记录（r20）：log[日期] = { n 做题, r 答对, rv 复习过关, mem 记住的卡, got 背会的主观题, ex 模拟卷 [得分, 满分] }，留 60 天 ───── */
   function logDay(p, k, by = 1) {
@@ -77,15 +223,25 @@
   document.body.insertAdjacentHTML('beforeend', `
     <div class="scrim" id="scrim"></div>
     <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></div>
-    <div class="verdict" id="verdict" role="status" aria-live="polite"><div class="wrap" id="verdictIn"></div></div>
+    <div class="verdict" id="verdict" role="status" aria-live="polite"><div class="v-card" id="verdictIn"></div></div>
     <div class="exam" id="exam" role="dialog" aria-modal="true" aria-label="自主期末测试"></div>
     <div class="cheer" id="cheer" role="dialog" aria-modal="true" aria-labelledby="cheerT"><div class="cheer-card" id="cheerCard">
       <div class="cheer-big num" id="cheerBig"></div><h2 id="cheerT"></h2><p id="cheerP"></p>
       <button class="btn btn-b" type="button" id="cheerOk">继续冲</button></div></div>
     <div class="toast" id="toast" role="status"><span id="toastText"></span><button type="button" id="toastBtn" hidden></button></div>
-    <div class="confetti" id="confetti" aria-hidden="true"></div>
+    <canvas id="cf" aria-hidden="true"></canvas>
     <button class="to-top" id="toTop" type="button" aria-label="回到顶部" hidden>${icon('up')}</button>`);
+  // 对错卡在手机上挂在 body 下（底部浮起）；电脑宽屏挪进题目那一列。页面重画会把它一起删掉，所以留着引用，用的时候再放回去
+  const VERD = $('#verdict');
+  function placeVerdict() {
+    const nav = wide() && $('#quiz') && $('#qnav'); // 宽屏：放在题目和“上一题 / 下一题”之间
+    if (nav) { if (VERD.nextElementSibling !== nav) nav.before(VERD); }
+    else if (VERD.parentElement !== document.body) document.body.append(VERD);
+  }
+  wideMQ.addEventListener?.('change', () => { if (!VERD.isConnected || VERD.parentElement === document.body || $('#quiz')) placeVerdict(); });
   if (prefs.big) document.body.classList.add('big');
+  if (prefs.calm) document.body.classList.add('calm');
+  if (prefs.cloze) document.body.classList.add('cloze');
 
   const scrim = $('#scrim'), sheet = $('#sheet');
 
@@ -146,24 +302,58 @@
 
   const COLS = ['#FFD43B', '#FF6B6B', '#38D9A9', '#4DABF7', '#9775FA', '#FF9F43'];
   const GOLD = ['#FFD43B', '#F0B000', '#FFE066', '#FCC419', '#FFF3BF'];
-  function confetti(x, y, n, spread, cols = COLS) {
-    if (calm) return;
-    const host = $('#confetti');
-    for (let k = 0; k < n; k++) {
-      const i = document.createElement('i'), big = Math.random() < .3;
-      i.style.cssText = `--x0:${x}px;--y0:${y}px;--w:${big ? 12 : 8}px;--h:${big ? 8 : 12}px;--col:${cols[k % cols.length]};` +
-        `--dx:${(Math.random() - .5) * spread}px;--up:${-80 - Math.random() * 160}px;--down:${innerHeight * .7 + Math.random() * 200}px;` +
-        `--r:${(Math.random() - .5) * 900}deg;--d:${1.1 + Math.random() * .9}s`;
-      if (Math.random() < .35) i.style.borderRadius = '50%';
-      host.append(i); setTimeout(() => i.remove(), 2200);
+  /* 几何彩纸（q13 ③）：一张画布，形状用站里的圆点、圆角方块、圆环、四角星、三角，像纸片一样翻面落下 */
+  const BACK = { '#FFD43B': '#E0B21A', '#FF6B6B': '#D94848', '#38D9A9': '#1FAF85', '#4DABF7': '#2B86CF', '#9775FA': '#7452D6', '#FF9F43': '#D97E26', '#F0B000': '#C48F00', '#FFE066': '#E5C23E', '#FCC419': '#D9A300', '#FFF3BF': '#E8D893' };
+  const CF = (() => {
+    const cv = $('#cf'), ctx = cv.getContext && cv.getContext('2d'); let W = 0, H = 0, parts = [], running = false, last = 0;
+    if (!ctx) return { burst() {}, rain() {} };
+    const size = () => { const d = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0); };
+    addEventListener('resize', size); size();
+    const SH = ['dot', 'sq', 'ring', 'star', 'tri', 'dot', 'sq'];
+    function add(x, y, o) {
+      const a = o.angle ?? (-Math.PI / 2 + (Math.random() - .5) * o.spread), sp = o.speed * (.5 + Math.random() * .7);
+      parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, g: o.g || 1400, s: 7 + Math.random() * 7, sh: SH[Math.random() * SH.length | 0], col: o.cols[Math.random() * o.cols.length | 0],
+        rot: Math.random() * 6.28, vr: (Math.random() - .5) * 9, fl: Math.random() * 6.28, vf: 5 + Math.random() * 9, sway: (Math.random() - .5) * 60, life: -(o.delay || 0), max: 1.4 + Math.random() * .8, line: Math.random() < .4 });
     }
-  }
-  const rain = (cols) => { for (let k = 0; k < 6; k++) setTimeout(() => confetti(innerWidth * (.1 + .8 * Math.random()), -10, 18, 300, cols), k * 120); };
+    function shape(p) {
+      const s = p.s, h = s / 2; ctx.beginPath();
+      if (p.sh === 'dot') ctx.arc(0, 0, h, 0, 6.283);
+      else if (p.sh === 'sq') { if (ctx.roundRect) ctx.roundRect(-h, -h, s, s, s * .3); else ctx.rect(-h, -h, s, s); }
+      else if (p.sh === 'ring') { ctx.arc(0, 0, h, 0, 6.283); ctx.moveTo(h * .45, 0); ctx.arc(0, 0, h * .45, 0, 6.283, true); }
+      else if (p.sh === 'star') { for (let i = 0; i < 8; i++) { const r = i % 2 ? h * .38 : h * 1.15, a = i * Math.PI / 4; ctx[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } ctx.closePath(); }
+      else { ctx.moveTo(0, -h); ctx.lineTo(h, h * .8); ctx.lineTo(-h, h * .8); ctx.closePath(); }
+    }
+    function frame(t) {
+      const dt = Math.min(.033, (t - last) / 1000 || .016); last = t;
+      ctx.clearRect(0, 0, W, H);
+      parts = parts.filter(p => p.life < p.max && p.y < H + 40);
+      for (const p of parts) {
+        p.life += dt; if (p.life < 0) continue;
+        p.vx *= Math.exp(-2.4 * dt); p.vy += p.g * dt; p.vy *= Math.exp(-1.2 * dt); if (p.vy > 300) p.vy = 300;
+        p.x += (p.vx + Math.sin(p.fl) * p.sway * .4) * dt; p.y += p.vy * dt; p.rot += p.vr * dt; p.fl += p.vf * dt;
+        const f = Math.cos(p.fl);
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(1, Math.max(.08, Math.abs(f)));
+        ctx.globalAlpha = Math.max(0, Math.min(1, (p.max - p.life) / .35));
+        shape(p); ctx.fillStyle = f < 0 ? (BACK[p.col] || p.col) : p.col; ctx.fill('evenodd');
+        if (p.line) { ctx.lineWidth = 1.8; ctx.strokeStyle = '#1E1E24'; ctx.stroke(); }
+        ctx.restore();
+      }
+      if (parts.length) requestAnimationFrame(frame); else { running = false; ctx.clearRect(0, 0, W, H); }
+    }
+    const go = () => { if (parts.length > 400) parts.splice(0, parts.length - 400); if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); } };
+    return {
+      burst(x, y, n = 14, o = {}) { if (calm) return; for (let k = 0; k < n; k++) add(x, y, { speed: o.speed || 560, spread: o.spread ?? 2.4, cols: o.cols || COLS }); go(); },
+      rain(n = 80, cols = COLS) { if (calm) return; for (let k = 0; k < n; k++) add(Math.random() * W, -20 - Math.random() * 40, { angle: Math.PI / 2 + (Math.random() - .5) * .8, speed: 120 + Math.random() * 160, cols, g: 500, delay: Math.random() * .7 }); go(); },
+    };
+  })();
+  // 原来的调用口：spread 是散开的像素宽度，换算成喷射角度和速度
+  const confetti = (x, y, n, spread, cols = COLS) => CF.burst(x, y, n, { cols, spread: Math.min(3, 1.2 + spread / 200), speed: 420 + spread * .6 });
+  const rain = (cols) => CF.rain(80, cols || COLS);
   const cheer = $('#cheer');
   function showCheer(big, title, text, c1 = 'var(--y)', c2 = 'var(--c)', party = true, btn = '继续冲 🚀') {
     $('#cheerBig').innerHTML = big; $('#cheerT').textContent = title; $('#cheerP').textContent = text; $('#cheerOk').textContent = btn;
     const card = $('#cheerCard'); card.style.setProperty('--cc', c1); card.style.setProperty('--cc2', c2);
-    rememberFocus(); cheer.classList.add('on'); pushLayer(); if (party) rain();
+    rememberFocus(); cheer.classList.add('on'); pushLayer(); if (party) { rain(); sfx.party(); }
     setTimeout(() => $('#cheerOk').focus({ preventScroll: true }), 80);
   }
   function closeCheer() { if (!cheer.classList.contains('on')) return; cheer.classList.remove('on'); releaseLayer(); }
@@ -181,12 +371,19 @@
   $('#cheerOk').onclick = closeCheer;
   cheer.addEventListener('click', e => { if (e.target === cheer) closeCheer(); });
 
+  // 栏目条贴顶时的位置：栏目条上面还有一行“科目名 + 错题本”（#mini，高度 --mh），一起算进去（q10）
+  const barTop = () => { const a = $('#barAnchor'); return a ? a.getBoundingClientRect().bottom + scrollY - ($('#mini')?.offsetHeight || 0) : 0; };
+  // 题目顶到贴顶栏目条下面（题号那一行在最上面），筛选区滚到上面去；来 10 题时连同“不做了”那一行（q12）
+  const quizTop = () => { const el = $('.round-top') || $('#quiz'); return el ? el.getBoundingClientRect().top + scrollY - ($('#bar')?.offsetHeight || 0) - ($('#mini')?.offsetHeight || 0) - 6 : barTop(); };
+  const quizTopPx = () => ($('#bar')?.offsetHeight || 0) + ($('#mini')?.offsetHeight || 0) + 6; // 贴顶那几行占的高度
+  const toQuiz = smooth => { const t = quizTop(); if (Math.abs(scrollY - t) > 4) scrollTo({ top: t, behavior: smooth && !calm ? 'smooth' : 'auto' }); };
+
   // 回到顶部
   const toTop = $('#toTop');
   toTop.onclick = () => scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
   addEventListener('scroll', () => {
     toTop.hidden = scrollY < 1400;
-    const bar = $('#bar'); if (bar) bar.classList.toggle('stuck', bar.getBoundingClientRect().top <= 0 && scrollY > 0);
+    const bar = $('#bar'); if (bar) bar.classList.toggle('stuck', scrollY > 0 && scrollY >= barTop() - 1);
   }, { passive: true });
 
   // 宽表格左右还能划时，那一侧边缘渐隐（--fl / --fr 是渐隐宽度，划到头归零）
@@ -204,8 +401,13 @@
   /* ───── 数据 ───── */
   const cache = {};
   // 校园网偶尔掉线：网络出错时隔 0.6 秒、1.2 秒左右各再试一次（带随机抖动），404 之类服务器明确回复的不重试
-  async function getJSON(path) {
-    if (cache[path]) return cache[path];
+  // 同一份资料正在下载时（按下科目卡就开始预取）不再重复请求
+  const inflight = {};
+  function getJSON(path) {
+    if (cache[path]) return Promise.resolve(cache[path]);
+    return inflight[path] ||= fetchJSON(path).finally(() => { delete inflight[path]; });
+  }
+  async function fetchJSON(path) {
     for (let n = 0; ; n++) {
       let res;
       try { res = await fetch(`${path}?v=${encodeURIComponent(V)}`); }
@@ -215,6 +417,10 @@
     }
   }
   const app = $('#app');
+  // 加载时的骨架屏（q11）：先画出页面的大致轮子，代替转圈的三个点
+  const skelHTML = (kind, text) => `<div class="wrap skel" role="status"><span class="sr">${esc(text)}</span>${kind === 'subject'
+    ? '<div class="sk-top"><i class="sk w30"></i><i class="sk w20"></i></div><div class="sk-head"><i class="sk sk-hero"></i><div class="sk-tiles"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div></div><div class="sk-tabs"><i class="sk"></i><i class="sk"></i><i class="sk"></i><i class="sk"></i></div><i class="sk sk-row"></i><i class="sk sk-row"></i>'
+    : '<div class="sk-top"><i class="sk w20"></i></div><i class="sk sk-hero"></i><i class="sk sk-search"></i><div class="sk-subs"><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i></div>'}</div>`;
   let INDEX = null;
 
   /* ───── 欢迎和免责声明 ───── */
@@ -253,7 +459,7 @@
     const v = encodeURIComponent(V);
     return ['/study', `/study.css?v=${v}`, `/study.js?v=${v}`, `/study-data/index.json?v=${v}`,
       ...(INDEX?.subjects || []).filter(s => !s.pending).map(s => `/study-data/${s.slug}.json?v=${v}`),
-      '/icons/favicon-v3.svg', NYA];
+      '/icons/favicon-v3.svg', NYA, FONT];
   }
   async function swPost(msg) {
     const reg = await navigator.serviceWorker.register('/sw.js');
@@ -291,6 +497,8 @@
         <button type="button" id="fAbout">关于这些资料</button>
         ${'serviceWorker' in navigator ? `<button type="button" id="fOff"></button>` : ''}
         <button type="button" id="fBig"></button>
+        ${sysCalm ? '' : '<button type="button" id="fCalm"></button>'}
+        <button type="button" id="fSfx" data-sfx></button>
         <button type="button" id="fExport">导出做题记录</button>
         <button type="button" id="fImport">导入记录</button>
         ${slug ? `<button type="button" id="fReset">清空这科的记录</button>` : ''}
@@ -299,6 +507,8 @@
   function refreshFoot() {
     const o = $('#fOff'); if (o) o.textContent = prefs.offline === 'yes' ? '离线包：已下好 ✅（点我删除）' : `下载离线包（${offlineSize()}）`;
     const b = $('#fBig'); if (b) b.textContent = prefs.big ? '字号：大 🔍' : '字号：标准';
+    const c = $('#fCalm'); if (c) c.textContent = prefs.calm ? '动画：少一点 🐢' : '动画：正常';
+    const x = $('#fSfx'); if (x) x.textContent = prefs.sfx ? '音效和震动：开 🔔' : '音效和震动：关';
   }
   function bindFoot(slug) {
     refreshFoot();
@@ -310,6 +520,11 @@
       if (prefs.offline !== 'yes') { enableOffline(); return; }
       openSheet(`<h2 id="sheetTitle">真要删掉离线包吗？🥺</h2><p>删掉以后没网就打不开这里了，做题记录不受影响。</p><div class="acts"><button class="btn btn-c" type="button" id="offDel">删掉</button><button class="btn btn-ghost" type="button" data-close data-focus>留着留着</button></div>`);
       $('#offDel').onclick = () => { closeSheet(); disableOffline(); };
+    };
+    $('#fSfx').onclick = toggleSfx;
+    const fc = $('#fCalm'); if (fc) fc.onclick = () => {
+      prefs.calm = !prefs.calm; savePrefs(); calm = sysCalm || prefs.calm; document.body.classList.toggle('calm', prefs.calm); refreshFoot();
+      toast(prefs.calm ? '动画少一点了 🐢 只留颜色变化，不撒彩纸、不滑动。' : '动画恢复正常 ✨');
     };
     $('#fBig').onclick = () => { prefs.big = !prefs.big; savePrefs(); document.body.classList.toggle('big', prefs.big); refreshFoot(); toast(prefs.big ? '字号调大了，眼睛舒服点 👀' : '字号恢复标准啦'); };
     const r = $('#fReset'); if (r) r.onclick = () => {
@@ -423,7 +638,7 @@
   const WEEK = '日一二三四五六';
   function studyDays() {
     const days = new Set();
-    for (const x of INDEX.subjects) if (!x.pending) for (const [d, L] of Object.entries(loadProgress(x.slug).log)) if (L.n || L.mem || L.got || L.ex) days.add(d);
+    for (const x of INDEX.subjects) if (!x.pending) for (const [d, L] of Object.entries(loadProgress(x.slug).log)) if (L.n || L.mem || L.got || L.ex || L.cr) days.add(d);
     return days;
   }
   function showDayCard() {
@@ -445,10 +660,19 @@
       : rate != null && rate < 60 ? pick(['错得多不要紧，错过的明天会再来找你 📅', '今天错的就是明天能拿的分 🫂'])
       : pick(['今天的份做完了，早点睡 🌙', '积少成多，明天接着来 🌱', '辛苦了，去喝口水 🥤']);
     const active = rows.filter(x => x.L.n || x.L.ex || x.L.mem || x.L.got);
+    // 最近 30 天的格子（q11）：每天做题 + 记卡 + 背题的量，越多颜色越深
+    const logs = INDEX.subjects.filter(x => !x.pending).map(x => loadProgress(x.slug).log);
+    const cells = Array.from({ length: 30 }, (_, i) => {
+      const d = dayBase(); d.setDate(d.getDate() - 29 + i);
+      const key = fmtDay(d), v = logs.reduce((n, L) => { const x = L[key] || {}; return n + (x.n || 0) + (x.mem || 0) + (x.got || 0) + (x.cr || 0) + (x.ex ? 10 : 0); }, 0);
+      const lv = !v ? 0 : v < 20 ? 1 : v < 60 ? 2 : v < 120 ? 3 : 4;
+      return `<i class="lv${lv}${i === 29 ? ' td' : ''}" title="${d.getMonth() + 1}/${d.getDate()}：${v}"></i>`;
+    }).join('');
     openSheet(`<h2 id="sheetTitle" class="sr">今日收工</h2>
       <div class="daycard" id="dayCard">
         <div class="dc-head"><span class="num">${base.getMonth() + 1} 月 ${base.getDate()} 日 · 周${WEEK[base.getDay()]}</span><span>今日收工 🌙</span></div>
         ${any ? `<div class="dc-big"><strong class="num">${n}</strong><span>道题${rate != null ? `<br>正确率 <b class="num">${rate}%</b>` : ''}</span></div>` : '<div class="dc-big none">今天还没刷题</div>'}
+        <div class="dc-days"><div class="dc-grid" role="img" aria-label="最近 30 天的学习格子，学得越多颜色越深">${cells}</div><div class="dc-cap"><span>30 天前</span><span>今天</span></div></div>
         <div class="dc-tiles">
           <div><strong class="num">${rv}</strong><small>复习过关</small></div>
           <div><strong class="num">${mem}</strong><small>记住考点卡</small></div>
@@ -512,29 +736,50 @@
     '血压问我最近压力大不大，我说不大，也就 140/90 🩺',
   ];
   let jokeAt = -1;
+  // 科目小图标（q11）：线条画，颜色跟着字色走；没有图标的科目照旧显示一个字
+  // 键是 index.json 里的 slug，值是 24×24 的 SVG 路径；换成自己的科目时照着加
+  const SUBJ_ICON = {
+    shengli: '<path d="M2.5 12.5h4.2l2.1-5.5 4.2 11 2.3-5.5h6.2"/>',
+    jisuanji: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20M8.5 9.5l-2 1.5 2 1.5M15.5 9.5l2 1.5-2 1.5"/>',
+  };
+
+  // 离考试还有几天（考试当天是 0）；没录考试时间返回 null
+  const daysToExam = slug => { const d = EXAM_DAY[slug]; if (!d) return null; const [y, m, dd] = d.split('-').map(Number); return Math.round((new Date(y, m - 1, dd) - dayBase()) / 864e5); };
+  function planHTML(s, fresh) {
+    const n = daysToExam(s.slug); if (n == null || n < 0) return '';
+    const t = n === 0 ? '今天考试，加油 💪' : !fresh ? `还有 <b class="num">${n}</b> 天考 · 题都刷过一遍了，回头看错题` : `还有 <b class="num">${n}</b> 天考 · 每天 <b class="num">${Math.ceil(fresh / n)}</b> 道能刷完`;
+    return `<span class="plan${n <= 3 ? ' near' : ''}">${t}</span>`;
+  }
   function subjectHTML(s) {
     const [bg, fg] = HUES[hueOf(s.slug)];
     const dot = s.dot || s.name[0];
     if (s.pending) return `<button class="subject pending" type="button" data-pending="${esc(s.name)}"><span class="dot">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>${esc(s.note || '还在整理中')}</small></span><img class="nya-mini" src="${NYA}" alt="" width="48" height="46"></button>`;
     const p = loadProgress(s.slug), done = Object.keys(p.a).length, total = s.scored || s.quiz, pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
-    return `<a class="subject" href="#${s.slug}"><span class="dot${dot.length > 1 ? ' two' : ''}" style="background:${bg};color:${fg}">${esc(dot)}</span><span class="t"><strong>${esc(s.name)}</strong><small>考点卡 ${s.cards} 张，选择题 ${s.quiz} 道${done ? `，已刷 ${pct}%` : ''}</small><span class="bar"><i style="width:${pct}%;background:${bg}"></i></span></span>${icon('right', 'style="color:var(--muted)"')}</a>`;
+    const ico = SUBJ_ICON[s.slug] ? `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${SUBJ_ICON[s.slug]}</svg>` : esc(dot);
+    return `<a class="subject" href="#${s.slug}"><span class="dot${SUBJ_ICON[s.slug] ? ' pic' : dot.length > 1 ? ' two' : ''}" style="background:${bg};color:${fg}">${ico}</span><span class="t"><strong>${esc(s.name)}</strong><small>考点卡 ${s.cards} 张，选择题 ${s.quiz} 道${done ? `，已刷 ${pct}%` : ''}</small><span class="bar"><i style="width:${pct}%;background:${bg}"></i></span>${examDone(s.slug) ? '' : planHTML(s, Math.max(0, total - done))}</span>${icon('right', 'style="color:var(--muted)"')}</a>`;
   }
   function renderHome() {
     document.body.dataset.subject = '';
+    delete document.body.dataset.hue;
     document.title = '复习资料';
     const day = s => EXAM_DAY[s.slug] || '9999';
     const all = INDEX.subjects.slice().sort((a, b) => day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0), resume = lastStudied();
     const subs = all.filter(s => !examDone(s.slug)), past = all.filter(s => examDone(s.slug));
     const dueOf = list => list.filter(x => !x.pending).map(x => [x, dueIds(loadProgress(x.slug)).length]).filter(x => x[1]);
-    const dues = dueOf(subs), pastDues = dueOf(past);
+    const pastDues = dueOf(past);
+    // 今日任务（q11）：没考完的科目里，今天到期的错题、考点卡、主观题，按考试先后排
+    const tasks = subs.filter(x => !x.pending).map(x => { const p = loadProgress(x.slug); return { x, q: dueIds(p).length, c: dueKeys(p.cdue, x.slug).length, j: dueKeys(p.sdue, x.slug).length }; }).filter(t => t.q + t.c + t.j);
+    const taskN = tasks.reduce((n, t) => n + t.q + t.c + t.j, 0);
     const dueBtns = list => list.map(([x, n]) => `<button class="rh-btn" type="button" data-due="${esc(x.slug)}">${esc(x.name)} <b class="num">${n}</b></button>`).join('');
     app.innerHTML = `<div class="wrap">
       <div class="top"><a class="back" href="/">${icon('back')}课程表</a></div>
       <section class="home-hero"><span class="s1"></span><span class="s2"></span><span class="s3"></span>
         <small>${greeting()}</small><h1>复习资料</h1><p>往届题、考点卡、模拟卷都理好了，挑一科开刷！💪</p></section>
       ${resume ? `<button class="resume" type="button" id="resume"><span class="ico">${icon('play')}</span><span class="t"><small>接着刷 · 上次停在 <span class="num">${esc(resume.p.last)}</span></small><strong>${esc(resume.s.name)}</strong></span>${icon('right')}</button>` : ''}
-      ${dues.length ? `<div class="review-home"><div class="rh-t"><span class="ico">📅</span><span><strong>今日复习 <span class="num">${dues.reduce((n, x) => n + x[1], 0)}</span> 道</strong><small>以前做错的题，今天该再看一眼了</small></span></div>
-        <div class="rh-list">${dueBtns(dues)}</div></div>` : ''}
+      <div class="search gsearch">${icon('search')}<input id="gq" type="search" enterkeyhint="search" placeholder="搜所有科目的考点和题" aria-label="搜索所有科目的考点卡和题"><button class="clear" type="button" id="gqClear" aria-label="清空搜索" hidden>${icon('x')}</button></div>
+      <div id="gres" aria-live="polite"></div>
+      ${tasks.length ? `<div class="review-home task-home"><div class="rh-t"><span class="ico">📋</span><span><strong>今日任务 <span class="num">${taskN}</span> 项</strong><small>到期的错题、考点卡和主观题，做完一样少一样</small></span></div>
+        <div class="task-list">${tasks.map(t => `<button class="task" type="button" data-task="${esc(t.x.slug)}"><i style="background:${(SUBJ_COLOR[t.x.slug] || ['var(--y)'])[0]}"></i><b>${esc(t.x.name)}</b><span>${[t.q ? `错题 <b class="num">${t.q}</b>` : '', t.c ? `卡片 <b class="num">${t.c}</b>` : '', t.j ? `背诵 <b class="num">${t.j}</b>` : ''].filter(Boolean).join(' · ')}</span>${icon('right')}</button>`).join('')}</div></div>` : ''}
       <div class="subjects">${subs.map(subjectHTML).join('')}</div>
       ${past.length ? `<details class="past"><summary><span>🎓 已考完 <span class="num">${past.length}</span> 科</span><small>${esc(past.map(s => s.name).join('、'))}</small>${icon('chev', 'class="i chev"')}</summary>
         ${pastDues.length ? `<div class="past-due"><small>到期错题</small><div class="rh-list">${dueBtns(pastDues)}</div></div>` : ''}
@@ -547,6 +792,15 @@
       const p = loadProgress(b.dataset.due); p.tab = 2; p.f = { ch: '', src: '', mode: 'due', stop: false, rand: p.f?.rand || 0 }; store.set(progressKey(b.dataset.due), p);
       location.hash = b.dataset.due;
     });
+    // 今日任务：先错题，再卡片，再背诵；进科目页后由 runArrival 接着打开
+    $$('[data-task]').forEach(b => b.onclick = () => {
+      const t = tasks.find(x => x.x.slug === b.dataset.task); if (!t) return;
+      const p = loadProgress(t.x.slug);
+      if (t.q) { p.tab = 2; p.f = { ch: '', src: '', mode: 'due', stop: false, rand: p.f?.rand || 0 }; store.set(progressKey(t.x.slug), p); }
+      else ss.set('study:go', JSON.stringify({ t: t.c ? 'deckDue' : 'subjDue' }));
+      location.hash = t.x.slug;
+    });
+    bindGlobalSearch();
     $('#resume')?.addEventListener('click', () => {
       const p = loadProgress(resume.s.slug); p.tab = 2; store.set(progressKey(resume.s.slug), p);
       location.hash = resume.s.slug;
@@ -560,6 +814,54 @@
       if (pendingTaps === 6) { const r = b.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 20, 260); }
     });
     bindHomeHero();
+  }
+
+  /* 跨科目搜索（q11）：第一次搜才把各科资料都下载下来（约 2 MB，离线包里有就不用下），搜考点卡和选择题。
+     点结果跳到那一科，进页面后由 runArrival 打开对应的卡或题。 */
+  function snippet(text, q, width = 26) {
+    const i = text.toLowerCase().indexOf(q.toLowerCase()); if (i < 0) return esc(text.slice(0, width * 2));
+    const a = Math.max(0, i - width), b = Math.min(text.length, i + q.length + width);
+    return (a ? '…' : '') + esc(text.slice(a, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length, b)) + (b < text.length ? '…' : '');
+  }
+  function bindGlobalSearch() {
+    const inp = $('#gq'), res = $('#gres'), clr = $('#gqClear');
+    let tm, tok = 0;
+    const run = async () => {
+      const q = inp.value.trim(), my = ++tok;
+      clr.hidden = !q;
+      if (!q) { res.innerHTML = ''; return; }
+      const subs = INDEX.subjects.filter(x => !x.pending);
+      if (!subs.every(x => cache[`/study-data/${x.slug}.json`])) res.innerHTML = '<p class="found">正在加载各科资料… 📚</p>';
+      let datas;
+      try { datas = await Promise.all(subs.map(x => getJSON(`/study-data/${x.slug}.json`))); }
+      catch (_) { if (my === tok) res.innerHTML = '<p class="found">没连上网，搜不了全部科目 (；′⌒｀)</p>'; return; }
+      if (my !== tok) return;
+      const lq = q.toLowerCase();
+      let total = 0;
+      const groups = subs.map((x, n) => {
+        const d = datas[n];
+        const cards = [], qs = [];
+        d.chapters.forEach(c => c.cards.forEach(k => { const t = k.title + ' ' + plain(k.html); if (t.toLowerCase().includes(lq)) cards.push({ c, k, t }); }));
+        d.quiz.forEach(x2 => { if (x2.st === 'stop') return; const t = plain(x2.stem) + ' ' + x2.opts.map(o => plain(o || '')).join(' '); if (t.toLowerCase().includes(lq)) qs.push({ x: x2, t }); });
+        total += cards.length + qs.length;
+        if (!cards.length && !qs.length) return '';
+        const color = (SUBJ_COLOR[x.slug] || ['var(--y)'])[0];
+        return `<section class="gr"><h3><i style="background:${color}"></i>${esc(x.name)}<small>考点卡 ${cards.length} · 题 ${qs.length}</small></h3>
+          ${cards.slice(0, 5).map(r => `<button class="gr-item" type="button" data-gs="${esc(x.slug)}" ${r.k.no ? `data-card="${esc(r.k.no)}"` : `data-chap="${esc(r.c.id)}"`}><span class="k">卡${r.k.no ? ' ' + esc(r.k.no) : ''}</span><span class="tx"><b>${esc(r.k.title)}</b>${snippet(r.t.slice(r.k.title.length + 1), q)}</span></button>`).join('')}
+          ${qs.slice(0, 5).map(r => `<button class="gr-item" type="button" data-gs="${esc(x.slug)}" data-q="${esc(r.x.id)}"><span class="k q">题</span><span class="tx">${snippet(r.t, q)}</span></button>`).join('')}
+          ${cards.length > 5 || qs.length > 5 ? `<button class="gr-more" type="button" data-gs="${esc(x.slug)}" data-more="1">还有 ${Math.max(0, cards.length - 5) + Math.max(0, qs.length - 5)} 条，进${esc(x.name)}里搜 →</button>` : ''}</section>`;
+      }).join('');
+      res.innerHTML = total ? `<p class="found">找到 ${total} 条 ✨</p>${groups}` : `<div class="empty sm">${ART.search}<b class="h">哪科都没搜到</b>换个说法试试，比如只搜关键的两三个字。</div>`;
+    };
+    inp.addEventListener('input', e => { if (e.isComposing) return; clearTimeout(tm); tm = setTimeout(run, 220); });
+    inp.addEventListener('compositionend', () => { clearTimeout(tm); tm = setTimeout(run, 220); });
+    clr.onclick = () => { inp.value = ''; run(); inp.focus(); };
+    res.onclick = e => {
+      const b = e.target.closest('[data-gs]'); if (!b) return;
+      const go = b.dataset.card ? { t: 'card', v: b.dataset.card } : b.dataset.chap ? { t: 'chap', v: b.dataset.chap } : b.dataset.q ? { t: 'q', v: b.dataset.q } : { t: 'search', v: inp.value.trim() };
+      ss.set('study:go', JSON.stringify(go));
+      location.hash = b.dataset.gs;
+    };
   }
 
   /* 首页色块：点一下方块转圈；1.5 秒内接着连点，5 下几何块乱弹并讲个冷笑话，15 下几何块全掉下去，2 秒后飞回来（r15） */
@@ -638,16 +940,76 @@
     $('#tDone').textContent = s.done;
     $('#tRate').innerHTML = s.rate == null ? '—' : `${s.rate}<em>%</em>`;
     $('#tWrong').textContent = s.wrong;
-    $('#wrongN').textContent = s.wrong;
+    $('#wrongN').textContent = $('#miniWrongN').textContent = s.wrong;
+    $('#miniPct').textContent = `已刷 ${pct}%`;
+    $('#bar').style.setProperty('--prog', pct + '%');
+    paintFire(s.streak);
+    $('#ringFg').style.strokeDasharray = `${RING * (s.rate || 0) / 100} ${RING}`; $('#ringFg').style.opacity = s.rate ? 1 : 0; // 0% 时圆头会画出一个点
+    paintFill(pct);
+    S.statTok = (S.statTok || 0) + 1;
     if (pop && !calm) { const el = $('#streak'); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
     return s;
+  }
+
+  /* 连对火苗（q13 ④）：贴顶那一行，连对越多越大，颜色黄→橙→红→紫；答错灭成一缕烟 */
+  const fireLv = n => n <= 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 10 ? 3 : 4;
+  function paintFire(now) {
+    const fl = $('#fire'), box = $('#fireN'); if (!fl) return;
+    const prev = S.fireN; S.fireN = now;
+    fl.dataset.lv = fireLv(now);
+    if (prev == null || prev === now || calm || !fl.animate) { box.innerHTML = `<span>${now}</span>`; return; }
+    // 数字滚动：旧的往上走，新的从下面上来
+    [...box.children].slice(0, -1).forEach(x => x.remove());
+    const old = box.firstElementChild, nu = document.createElement('span'); nu.textContent = now; box.append(nu);
+    if (old) { old.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-100%)', opacity: 0 }], { duration: 220, easing: IN, fill: 'forwards' }); setTimeout(() => old.remove(), 240); }
+    nu.animate([{ transform: 'translateY(100%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: POP.d, easing: POP.e });
+    const svg = fl.querySelector('svg');
+    if (now > prev) svg.animate([{ transform: 'scale(1) rotate(0)' }, { transform: 'scale(1.5) rotate(-8deg)', offset: .35 }, { transform: '' }], { duration: 560, easing: OUT });
+    else if (prev > 0) { // 熄灭：缩小变灰，冒一缕烟
+      sfx.puff();
+      svg.animate([{ transform: 'scale(1.2)' }, { transform: 'scale(.55) translateY(3px)', offset: .5 }, { transform: '' }], { duration: 600, easing: OUT });
+      for (let k = 0; k < 3; k++) {
+        const sm = document.createElement('i'); sm.className = 'smoke'; fl.append(sm);
+        sm.animate([{ transform: 'translate(0,0) scale(.6)', opacity: .7 }, { transform: `translate(${(k - 1) * 7}px,-26px) scale(1.8)`, opacity: 0 }], { duration: 700 + k * 120, delay: 80 + k * 70, easing: OUT, fill: 'both' });
+        setTimeout(() => sm.remove(), 1200);
+      }
+    }
+  }
+
+  /* 页头水位：刷得越多水越高，涨的时候水面晃一下；过 1/4、一半、3/4、刷完冒个泡（q10） */
+  const RING = 2 * Math.PI * 30;
+  const MILES = [[25, '刷过 1/4 了'], [50, '过半啦'], [75, '只剩 1/4'], [100, '全刷完了 🎉']];
+  function paintFill(pct) {
+    const fill = $('#fill'), hero = $('#hero'), prev = S.fillPct;
+    S.fillPct = pct; fill.style.height = pct + '%'; fill.classList.toggle('dry', !pct);
+    if (prev == null || pct <= prev || calm) return;
+    hero.classList.remove('slosh'); void hero.offsetWidth; hero.classList.add('slosh');
+    const hit = MILES.filter(m => prev < m[0] && pct >= m[0]).pop();
+    if (hit) { const b = document.createElement('span'); b.className = 'bubble'; b.textContent = hit[1]; hero.appendChild(b); setTimeout(() => b.remove(), 1900); }
+  }
+  // 刚进科目页：数字从 0 滚上去，圆环和水位一起涨（只在进页面时播一次）
+  function introStats(s) {
+    if (calm) return;
+    const tok = S.statTok, fill = $('#fill'), ring = $('#ringFg');
+    const toRing = ring.style.strokeDasharray, toFill = fill.style.height;
+    fill.style.transition = ring.style.transition = 'none'; fill.style.height = '0%'; ring.style.strokeDasharray = `0 ${RING}`;
+    void fill.offsetWidth;
+    fill.style.transition = ring.style.transition = '';
+    requestAnimationFrame(() => { if (S.statTok !== tok) return; fill.style.height = toFill; ring.style.strokeDasharray = toRing; });
+    const count = (el, to, tail = '') => {
+      const t0 = performance.now();
+      const step = now => { if (S.statTok !== tok) return; const k = Math.min(1, (now - t0) / 800); el.innerHTML = Math.round(to * (1 - (1 - k) ** 3)) + tail; if (k < 1) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    };
+    count($('#tDone'), s.done); count($('#tWrong'), s.wrong);
+    if (s.rate != null) count($('#tRate'), s.rate, '<em>%</em>');
   }
 
   async function renderSubject(slug, reload) {
     const meta = INDEX.subjects.find(s => s.slug === slug && !s.pending);
     if (!meta) { location.hash = ''; return; }
     hideVerdict();
-    if (!reload || !S || S.slug !== slug) app.innerHTML = `<div class="loading" role="status"><i></i><i></i><i></i><br>正在翻开${esc(meta.name)}… 📖</div>`;
+    if (!reload || !S || S.slug !== slug) app.innerHTML = skelHTML('subject', `正在翻开${meta.name}… 📖`);
     let d;
     try { d = await getJSON(`/study-data/${slug}.json`); }
     catch (_) {
@@ -657,12 +1019,14 @@
       return;
     }
     d.chapters.sort((a, b) => !!b.appendix - !!a.appendix); // 速记表（附录）放在考点卡最上面（2026-10-30）
-    S = { slug, d, p: loadProgress(slug), list: [], cur: 0, search: '', star: 0, cardView: '', deck: null, open: new Set(), qMap: Object.fromEntries(d.quiz.map(q => [q.id, q])) };
+    S = { slug, d, p: loadProgress(slug), pos: {}, list: [], cur: 0, search: '', star: 0, cardView: '', deck: null, open: new Set(), qMap: Object.fromEntries(d.quiz.map(q => [q.id, q])) };
     if (!S.p.f) S.p.f = { ch: '', src: '', mode: '', stop: false };
+    const [fixed, dirty] = regrade(S.p, S.qMap);
+    if (dirty) save();
+    if (fixed) { setTimeout(() => toast(`有 ${fixed} 道题更正了答案，你以前的作答已按新答案重新判过 ✏️`, { bottom: true, ms: 3200 }), 600); }
     document.body.dataset.subject = slug;
     document.body.dataset.hue = hueOf(slug);
     document.title = `${d.name} · 复习资料`;
-    // 神经生物学还是草稿：每次点进来提醒一下
     const chars = [...d.name].map((c, i) => `<span class="ch" style="--i:${i}">${esc(c)}</span>`).join('');
     const ex = d.exam, last = S.p.examLast;
     app.innerHTML = `<div class="wrap">
@@ -670,7 +1034,7 @@
         <span class="top-r"><button class="pill-btn end-btn" type="button" id="endBtn">🌙 收工</button>
         <button class="pill-btn wrong-btn" type="button" id="wrongBtn">${icon('book', 'style="width:16px;height:16px"')}错题本 <span class="num" id="wrongN">0</span></button></span></div>
       <div class="subj-head"><section class="hero" id="hero">
-        <span class="blob1"></span><span class="blob2"></span><span class="blob3" id="blob3"></span>
+        <span class="blob1"></span><span class="blob2"></span><span class="fill" id="fill"></span><span class="blob3" id="blob3"></span>
         <div class="term">${esc(d.term || '期末复习')}</div>
         <h1 id="title" aria-label="${esc(d.name)}">${chars}</h1>
         <button class="streak" type="button" id="streak"><span class="flame"></span><span id="streakT"></span></button>
@@ -679,7 +1043,7 @@
       </section>
       <div class="subj-side"><div class="tiles">
         <div class="tile t-b"><small>已做</small><strong class="num" id="tDone">0</strong></div>
-        <div class="tile t-m"><small>正确率</small><strong class="num" id="tRate">—</strong></div>
+        <div class="tile t-m"><small>正确率</small><div class="ring"><svg viewBox="0 0 70 70" aria-hidden="true"><circle class="rbg" cx="35" cy="35" r="30"/><circle class="rfg" id="ringFg" cx="35" cy="35" r="30"/></svg><strong class="num" id="tRate">—</strong></div></div>
         <button class="tile t-c" type="button" id="wrongTile"><small>错题 ›</small><strong class="num" id="tWrong">0</strong></button>
       </div>
       <button class="cta" type="button" id="openExam">
@@ -687,23 +1051,30 @@
         <div><strong>自主期末测试</strong><small>${esc(examSummary(ex))}${last ? `，上次单选 ${last.score}/${last.total}` : ''}</small></div>
         ${ex.minutes ? `<span class="time">${ex.minutes}<small> 分钟</small></span>` : ''}
       </button></div></div></div>
-      <div class="bar" id="bar"><div class="wrap"><div class="tabs" role="tablist">
+      <div class="bar-anchor" id="barAnchor"></div>
+      <div class="bar" id="bar"><div class="mini" id="mini"><div class="wrap">
+        <button class="who" type="button" id="miniTop" aria-label="回到页头"><i></i>${esc(d.name)}</button><span class="pct num" id="miniPct"></span><span class="sp"></span>
+        <span class="fire" id="fire" data-lv="0" title="连对" aria-hidden="true"><svg viewBox="0 0 24 24"><path class="fo" d="M12 1.8c1.1 3.6 5.9 5.8 5.9 11.4a5.9 5.9 0 0 1-11.8 0c0-2.8 1.4-4.6 2.8-6 .2 1.9 1.2 3.2 2.6 3.8C11.2 8.6 10.6 5 12 1.8z"/><path class="fi" d="M12 11.2c.5 1.7 2.6 2.7 2.6 5a2.6 2.6 0 0 1-5.2 0c0-1.3.6-2.2 1.3-2.8.1.9.5 1.4 1.1 1.7-.2-1.3-.3-2.6.2-3.9z"/></svg><span class="n num" id="fireN"><span>0</span></span></span>
+        <button class="pill-btn wrong-btn" type="button" id="miniWrong" tabindex="-1">${icon('book', 'style="width:16px;height:16px"')}错题本 <span class="num" id="miniWrongN">0</span></button>
+      </div></div><div class="wrap"><div class="tabs" role="tablist">
         <button class="tab" role="tab" type="button" data-tab="0">考点</button>
         <button class="tab" role="tab" type="button" data-tab="1">高频</button>
         <button class="tab" role="tab" type="button" data-tab="2">刷题</button>
         <button class="tab" role="tab" type="button" data-tab="3">背诵</button>
       </div></div></div>
       <main class="wrap"><div id="panel" role="tabpanel"></div>${footHTML(slug)}</main>`;
-    paintStats(false);
+    const s0 = paintStats(false);
+    if (!reload) introStats(s0);
     bindFoot(slug);
     bindHeroEggs();
     $$('.tab').forEach(t => t.onclick = () => setTab(+t.dataset.tab, true));
     // 错题本：页面下方换成错题后，滚过去并闪一下，再弹个提示，免得以为没点上（r15）
-    $('#wrongBtn').onclick = $('#wrongTile').onclick = () => {
+    $('#miniTop').onclick = () => scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
+    $('#wrongBtn').onclick = $('#wrongTile').onclick = $('#miniWrong').onclick = () => {
       const n = stats().wrong;
       if (!n) { toast('错题本空空的，目前为止全对，太强了！🏆', { y: true }); return; }
       S.p.f = { ch: '', src: '', mode: 'wrong', stop: false, rand: S.p.f.rand || 0 }; setTab(2, false, true);
-      scrollTo({ top: $('#bar').offsetTop, behavior: calm ? 'auto' : 'smooth' });
+      scrollTo({ top: barTop(), behavior: calm ? 'auto' : 'smooth' });
       flash($('#quiz'));
       toast(`打开错题本：${n} 道错题 📕 答对一道就移出去一道。`, { bottom: true });
     };
@@ -712,6 +1083,21 @@
     setTab(S.p.tab || 0, false);
     if (!reload) scrollTo(0, 0);
     resumeExamIfNeeded();
+    runArrival();
+  }
+  // 从首页搜索、今日任务进来：打开对应的卡、题、抽卡或背诵（q11）
+  function runArrival() {
+    const raw = ss.get('study:go'); if (!raw) return;
+    ss.set('study:go', '');
+    let g; try { g = JSON.parse(raw); } catch (_) { return; }
+    setTimeout(() => {
+      if (g.t === 'card') goCard(g.v);
+      else if (g.t === 'chap') goChapter(g.v);
+      else if (g.t === 'q') goQuiz(g.v);
+      else if (g.t === 'search') { S.search = g.v; S.deck = null; setTab(0, false); scrollTo({ top: barTop() }); }
+      else if (g.t === 'deckDue') { setTab(0, false); startDeck('due'); }
+      else if (g.t === 'subjDue') { S.subjDue = true; setTab(3, false); scrollTo({ top: barTop() }); }
+    }, 60);
   }
   function examSummary(ex) {
     const parts = ex.parts.map(p => `${p.title.replace(/（.*$/, '')} ${p.qs.length} 题`);
@@ -720,6 +1106,8 @@
 
   function flash(el) { if (!el || calm) return; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
   function setTab(i, scroll, rebuild) {
+    const prev = S.p.tab, top0 = barTop();
+    if (scroll && prev !== i && scrollY >= top0 - 1) S.pos[prev] = scrollY;
     S.p.tab = i; save();
     hideVerdict();
     $$('.tab').forEach(t => t.setAttribute('aria-selected', +t.dataset.tab === i));
@@ -729,7 +1117,11 @@
     else if (i === 1) renderHot(panel);
     else if (i === 2) renderQuiz(panel, rebuild);
     else renderSubj(panel);
-    if (scroll) { const top = $('#bar').offsetTop; if (scrollY > top) scrollTo({ top }); }
+    // 点栏目：大色块滚出去、栏目条贴顶；切回看过的栏目，回到上次看到的地方（q10）
+    if (scroll) {
+      const top = barTop(), back = prev !== i && S.pos[i] > top ? S.pos[i] : top;
+      scrollTo({ top: back, behavior: calm || scrollY >= top - 1 ? 'auto' : 'smooth' });
+    }
   }
 
   /* ───── 页头彩蛋 ───── */
@@ -785,27 +1177,40 @@
       return `<button class="ref num${cls}" type="button" data-q="${esc(id)}" title="${q.st === 'stop' ? '这题不计分' : '去做这道题'}">${esc(id)}</button>`;
     }).join('')}</div>`;
   }
-  function cardActsHTML(key) {
-    const fav = S.p.fav.includes(key), mem = S.p.mem.includes(key);
+  // q22：卡片底下除了收藏，还有三级打分和记忆状态（抽卡里的卡有大的打分按钮，只留收藏）
+  function cardActsHTML(key, inDeck) {
+    const fav = S.p.fav.includes(key), k = `data-cardact="rate" data-key="${esc(key)}"`;
     return `<div class="card-acts">
       <button class="cact${fav ? ' on' : ''}" type="button" data-cardact="fav" data-key="${esc(key)}" aria-pressed="${fav}">${fav ? '⭐ 已收藏' : '☆ 收藏'}</button>
-      <button class="cact${mem ? ' on' : ''}" type="button" data-cardact="mem" data-key="${esc(key)}" aria-pressed="${mem}">${mem ? '✓ 已记住' : '记住了'}</button></div>`;
+      ${inDeck ? '' : miniRateHTML(k) + memTag(S.p.cdue, S.p.mem, key)}</div>`;
+  }
+  function paintCardMem(card, key) {
+    if (!card) return;
+    card.classList.toggle('mem', S.p.mem.includes(key)); card.classList.toggle('fav', S.p.fav.includes(key));
+    const acts = card.querySelector('.card-acts'); if (acts) acts.outerHTML = cardActsHTML(key, card.classList.contains('deck-card'));
   }
   function cardAct(b) {
-    const key = b.dataset.key, kind = b.dataset.cardact, list = S.p[kind];
-    const on = !list.includes(key);
-    S.p[kind] = on ? [...list, key] : list.filter(x => x !== key);
-    if (kind === 'mem') logDay(S.p, 'mem', on ? 1 : -1);
-    save();
-    const card = b.closest('.card');
-    if (card) { card.classList.toggle(kind, on); const acts = card.querySelector('.card-acts'); if (acts) acts.outerHTML = cardActsHTML(key); }
-    paintCardChips();
-    if (S.deck) { if (kind === 'mem' && on) { toast('记住了 ✓ 这张以后先跳过，在“已记住的”里能找回。', { bottom: true, ms: 2600 }); deckMove(1); } return; }
-    if (kind === 'fav') toast(on ? '收藏了 ⭐ 点“只看收藏”能把它们挑出来。' : '取消收藏了', { bottom: true, ms: 2400 });
-    else if (on && S.cardView !== 'mem' && !S.search) {
-      toast('记住了 ✓ 这张先收起来', { bottom: true, ms: 4200, action: ['撤销', () => { S.p.mem = S.p.mem.filter(x => x !== key); save(); applyCardFilter(); paintCardChips(); }] });
-      applyCardFilter();
-    } else if (!on && S.cardView === 'mem') applyCardFilter();
+    const key = b.dataset.key, card = b.closest('.card');
+    if (b.dataset.cardact === 'rate') { cardRate(key, +b.dataset.r, card); return; }
+    const on = !S.p.fav.includes(key);
+    S.p.fav = on ? [...S.p.fav, key] : S.p.fav.filter(x => x !== key);
+    save(); paintCardMem(card, key); paintCardChips();
+    toast(on ? (S.deck ? '收藏了 ⭐' : '收藏了 ⭐ 点“只看收藏”能把它们挑出来。') : '取消收藏了', { bottom: true, ms: S.deck ? 1800 : 2400 });
+  }
+  // 列表里直接打分（q22）：记住了的卡收起来，按遗忘曲线排；模糊、没想起来的明天再复习
+  function cardRate(key, k, card) {
+    const before = [S.p.cdue[key]?.slice(), S.p.mem.includes(key)];
+    const d = rateMem(S.p.cdue, S.p.mem, key, k); if (d) logDay(S.p, 'mem', d);
+    save(); paintCardMem(card, key); paintCardChips();
+    const undo = () => {
+      if (before[0]) S.p.cdue[key] = before[0]; else delete S.p.cdue[key];
+      S.p.mem = S.p.mem.filter(x => x !== key); if (before[1]) S.p.mem.push(key);
+      if (d) logDay(S.p, 'mem', -d);
+      save(); paintCardMem(card, key); paintCardChips(); applyCardFilter();
+    };
+    const nd = S.p.cdue[key];
+    toast(k === 2 ? (nd ? `记住了 ✓ 先收起来，${againText(nd, '再复习一次')}` : '五轮都过了，这张记牢了 🎓') : `${againText(nd, '再复习这张 📅')}`, { bottom: true, ms: 3600, action: ['撤销', undo] });
+    if (S.cardView === 'mem' || (k === 2 && !S.search)) applyCardFilter();
   }
   function paintCardChips() {
     const f = $('#nFav'), m = $('#nMem');
@@ -814,11 +1219,14 @@
 
   function renderCards(panel) {
     const d = S.d;
-    if (S.deck) { renderDeck(panel); return; }
+    if (S.deck?.kind === 'card') { renderDeck(panel); return; }
     const starCount = n => d.chapters.reduce((k, c) => k + c.cards.filter(x => !n || x.stars === n).length, 0);
+    S.chStats = Object.fromEntries(chapterStats().map(x => [x.c.id, x]));
+    const nCardDue = cardDue().length;
     panel.innerHTML = `
-      ${d.intro ? `<details class="hint"><summary><b>考点卡怎么看？</b></summary><div class="md">${d.intro}</div></details>` : ''}
-      <button class="deck-cta" type="button" id="deckBtn"><span class="ico">🎲</span><span class="t"><strong>乱序抽卡</strong><small>一张一张抽，先回想再翻开</small></span>${icon('right')}</button>
+      <details class="hint"><summary><b>考点卡怎么看？</b></summary><div class="md">${d.intro || ''}${HOW_CARD}</div></details>
+      ${nCardDue ? `<button class="review-cta" type="button" id="cardDueGo"><span class="ico">📅</span><span class="t"><strong>今天该复习 <span class="num">${nCardDue}</span> 张卡</strong><small>按遗忘曲线排的：记住的卡隔 1、2、4、7、15 天各抽一次，模糊的明天重来</small></span>${icon('right')}</button>` : ''}
+      <button class="deck-cta" type="button" id="deckBtn"><span class="ico">🎲</span><span class="t"><strong>乱序抽卡</strong><small>一张一张抽，先回想再翻开，抽哪些可以挑</small></span>${icon('right')}</button>
       <div class="search">${icon('search')}<input id="q" type="search" enterkeyhint="search" placeholder="搜考点，比如“24 小时”" value="${esc(S.search)}" aria-label="搜索考点"><button class="clear" type="button" id="qClear" aria-label="清空搜索" ${S.search ? '' : 'hidden'}>${icon('x')}</button></div>
       <div class="filters wrapf" id="starF">
         ${[[0, '全部'], [3, '★★★ 必背'], [2, '★★ 应会'], [1, '★ 有空再看']].map(([n, t]) => `<button class="chip" type="button" data-s="${n}" aria-pressed="${S.star === n}">${t} <span class="n num">${starCount(n)}</span></button>`).join('')}
@@ -826,6 +1234,7 @@
       <div class="filters wrapf" id="viewF">
         <button class="chip" type="button" data-view="fav" aria-pressed="${S.cardView === 'fav'}">⭐ 只看收藏 <span class="n num" id="nFav">${S.p.fav.length}</span></button>
         <button class="chip" type="button" data-view="mem" aria-pressed="${S.cardView === 'mem'}">✓ 已记住的 <span class="n num" id="nMem">${S.p.mem.length}</span></button>
+        <button class="chip" type="button" id="clozeBtn" aria-pressed="${!!prefs.cloze}">🙈 挖空</button>
       </div>
       <p class="found" id="found" hidden></p>
       <button class="btn btn-ghost sm expand-all" type="button" id="expandAll">全部展开</button>
@@ -839,7 +1248,14 @@
       applyCardFilter();
       if (S.cardView) { const f = $('#found'); if (!f.hidden) { f.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' }); } }
     });
-    $('#deckBtn').onclick = startDeck;
+    $('#deckBtn').onclick = openDeckPick;
+    $('#cardDueGo')?.addEventListener('click', () => startDeck('due'));
+    $('#clozeBtn').onclick = e => {
+      prefs.cloze = !prefs.cloze; savePrefs(); document.body.classList.toggle('cloze', prefs.cloze);
+      e.currentTarget.setAttribute('aria-pressed', prefs.cloze);
+      $$('.md b.shown').forEach(b => b.classList.remove('shown'));
+      toast(prefs.cloze ? '挖空了 🙈 加粗的关键词变成灰条，先想再点开；点卡片标题一次全显示。' : '关掉挖空了，关键词都露出来了', { bottom: true, ms: 3600 });
+    };
     $('#expandAll').onclick = () => {
       const all = $$('.chapter', panel).filter(c => !c.hidden), opening = all.some(c => !c.classList.contains('open'));
       all.forEach(c => setChapter(c, opening)); $('#expandAll').textContent = opening ? '全部收起' : '全部展开';
@@ -853,21 +1269,41 @@
     $('#qClear').onclick = () => { q.value = ''; S.search = ''; $('#qClear').hidden = true; applyCardFilter(); q.focus(); };
     // 用 onclick 覆盖，不用 addEventListener：#panel 换栏目时不重建，叠加的处理会让点击生效好几次（r16）
     panel.onclick = e => {
+      if (clozeTap(e)) return;
       const r = e.target.closest('.ref[data-q]'); if (r) { goQuiz(r.dataset.q); return; }
       const b = e.target.closest('[data-cardact]'); if (b) cardAct(b);
     };
     applyCardFilter();
   }
+  // 挖空模式：点灰条露出这个词；点卡片标题，整张卡的词一次全露出来
+  function clozeTap(e) {
+    if (!prefs.cloze) return false;
+    const b = e.target.closest('.card .md b'); if (b) { b.classList.toggle('shown'); return true; }
+    const h = e.target.closest('.card h3'); if (h) { const all = $$('.md b', h.closest('.card')), on = all.some(x => !x.classList.contains('shown')); all.forEach(x => x.classList.toggle('shown', on)); return true; }
+    return false;
+  }
+  // 冲刺期（q24）：离考试 3 天以内，抽卡默认只抽该复习的和打过模糊/没想起来的，不推新卡
+  const crunch = () => { const n = examLeft(S.slug); return n != null && n <= 3; };
+  const crunchHint = () => { const n = examLeft(S.slug); return `<p class="tip">⚡ ${n ? `还有 ${n} 天考` : '今天考试'}，冲刺期先抽「该复习 + 不熟的」，新内容少碰。</p>`; };
+  const weakKeys = (due, list) => { const now = new Set(dueKeys(due)), got = new Set(list); return Object.keys(due).filter(k => now.has(k) || !got.has(k)); };
+  const cardDue = () => { const keys = new Set(allCards().map(x => x.key)); return dueKeys(S.p.cdue).filter(k => keys.has(k)); };
   function chapterHTML(c, ci) {
     const open = S.open.has(ci), fav = favSet(), mem = memSet();
     return `<article class="chapter${c.appendix ? ' fu' : ''}${open ? ' open' : ''}" data-ci="${ci}">
-      <button class="ch-head" type="button" aria-expanded="${open}"><span class="ch-no num">${c.appendix ? '速' : esc(c.id)}</span><span class="ch-t"><strong>${esc(c.title)}</strong><small>${starsHTML(c.stars)}${c.stars ? '　' : ''}${c.cards.length ? `${c.cards.length} 张卡` : '速记表'}</small></span>${icon('chev', 'class="i chev"')}</button>
+      <button class="ch-head" type="button" aria-expanded="${open}"><span class="ch-no num">${c.appendix ? '速' : esc(c.id)}</span><span class="ch-t"><strong>${esc(c.title)}</strong><small>${starsHTML(c.stars)}${c.stars ? '　' : ''}${c.cards.length ? `${c.cards.length} 张卡` : '速记表'}</small></span>${c.appendix ? '' : chRing(c.id)}${icon('chev', 'class="i chev"')}</button>
       <div class="ch-body">${c.intro ? `<div class="ch-intro md">${c.intro}</div>` : ''}
       ${c.cards.map((k, ki) => { const key = cardKey(c, k, ki); return `<div class="card${fav.has(key) ? ' fav' : ''}${mem.has(key) ? ' mem' : ''}" data-s="${k.stars}" data-no="${esc(k.no)}" data-ki="${ki}" data-key="${esc(key)}">
         <h3>${k.no ? `<span class="no num">${esc(k.no)}</span>` : ''}<span class="t">${esc(k.title)}</span>${starsHTML(k.stars)}</h3>
         <div class="md">${k.html}</div>
         ${refsHTML(k)}${c.appendix ? '' : cardActsHTML(key)}
       </div>`; }).join('')}</div></article>`;
+  }
+  // 章头小圆环（q11）：这章的题做了几成，颜色按正确率（红 60 以下、黄 60–79、绿 80 以上）
+  const CH_R = 2 * Math.PI * 12;
+  function chRing(id) {
+    const x = (S.chStats || {})[id]; if (!x || !x.total) return '';
+    const pct = Math.round(x.done / x.total * 100);
+    return `<span class="ch-ring ${rateCls(x.rate)}" title="这章的题做了 ${x.done} / ${x.total}${x.rate == null ? '' : `，对了 ${x.rate}%`}" aria-label="这章的题做了 ${pct}%"><svg viewBox="0 0 30 30" aria-hidden="true"><circle class="rbg" cx="15" cy="15" r="12"/><circle class="rfg" cx="15" cy="15" r="12" style="stroke-dasharray:${CH_R * pct / 100} ${CH_R}${pct ? '' : ';opacity:0'}"/></svg><b class="num">${pct}</b></span>`;
   }
   function setChapter(el, open) { el.classList.toggle('open', open); $('.ch-head', el).setAttribute('aria-expanded', open); const ci = +el.dataset.ci; open ? S.open.add(ci) : S.open.delete(ci); }
   function toggleChapter(el) { setChapter(el, !el.classList.contains('open')); }
@@ -894,65 +1330,116 @@
       if (q && any) setChapter(ch, true);
     }
     const f = $('#found');
-    const msg = view === 'fav' ? `收藏的卡 ${found} 张 ⭐` : view === 'mem' ? `已记住的卡 ${found} 张，点“已记住”能放回去` : `找到 ${found} 张卡 ✨`;
+    const msg = view === 'fav' ? `收藏的卡 ${found} 张 ⭐` : view === 'mem' ? `已记住的卡 ${found} 张，打“模糊”能放回去` : `找到 ${found} 张卡 ✨`;
     f.hidden = !(filtering && found) && !hiddenMem;
     f.textContent = (filtering && found ? msg : '') + (hiddenMem && !view ? `${filtering && found ? '；' : ''}记住了的 ${hiddenMem} 张先收起来了，点“已记住的”能找回` : '');
     const empty = $('#noCard');
     empty.hidden = !filtering || found > 0;
-    empty.innerHTML = view === 'fav' ? '<big>⭐</big>还没有收藏的卡。<br>看到想多看几遍的卡，点卡片底下的“收藏”。' : view === 'mem' ? '<big>🧠</big>还没有标“记住了”的卡。' : '<big>🔍</big>没搜到 (・_・;) 换个说法试试，比如只搜关键词。';
+    empty.innerHTML = view === 'fav' ? `${ART.star}<b class="h">还没有收藏的卡</b>看到想多看几遍的卡，点卡片底下的“收藏”。` : view === 'mem' ? `${ART.deck}<b class="h">还没有标“记住了”的卡</b>抽卡时翻开打“记住了”，或者点卡片底下的“✅ 记住了”。` : `${ART.search}<b class="h">没搜到 (・_・;)</b>换个说法试试，比如只搜关键词。`;
   }
 
-  /* ───── 乱序抽卡 ───── */
+  /* ───── 乱序抽卡 ─────
+     q11：翻开后自己打分——没想起来（这一轮最后再抽一次，明天再抽）、有点模糊（明天再抽）、记住了（复习中的卡进下一轮，否则收进“已记住”）。
+     q21：新记住的卡也排进复习，按 CGAPS 隔 1、2、4、7、15 天再抽；复习时模糊或没想起来就从明天重新排。
+     抽哪些可以挑：按上面的筛选、今天该复习的、错题对应的、某一章。去做对应题再回来，这一轮接着抽。 */
   function deckPool() {
     const fav = favSet(), mem = memSet();
     return allCards().filter(x => (!S.star || x.k.stars === S.star) && (S.cardView === 'fav' ? fav.has(x.key) : S.cardView === 'mem' ? mem.has(x.key) : !mem.has(x.key)));
   }
-  function startDeck() {
-    const pool = deckPool().map(x => x.key);
-    if (!pool.length) { toast(S.cardView === 'fav' ? '还没有收藏的卡，先收藏几张再来抽 ⭐' : '这个范围没有卡可以抽 (・_・;)'); return; }
-    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-    S.deck = { keys: pool, i: 0, open: false, memN: 0 };
-    renderDeck($('#panel'));
-    scrollTo({ top: $('#bar').offsetTop, behavior: calm ? 'auto' : 'smooth' });
+  const filterScope = () => [S.star ? '★'.repeat(S.star) : '', S.cardView === 'fav' ? '只抽收藏' : S.cardView === 'mem' ? '只抽已记住' : '跳过已记住'].filter(Boolean).join(' · ');
+  function wrongCards() { const w = new Set(S.p.wrong); return allCards().filter(x => x.k.refs.some(id => w.has(id))); }
+  function openDeckPick() {
+    const nAll = deckPool().length, nDue = cardDue().length, nW = wrongCards().length, cr = crunch(), keys = new Set(allCards().map(x => x.key)), nWeak = cr ? weakKeys(S.p.cdue, S.p.mem).filter(k => keys.has(k)).length : 0;
+    const chs = S.d.chapters.filter(c => !c.appendix && c.cards.length);
+    openSheet(`<h2 id="sheetTitle">抽哪些卡？🎲</h2><p>抽到的卡先回想，再翻开给自己打分：记住的按遗忘曲线隔几天再抽，没想起来的明天再抽。</p>${cr ? crunchHint() : ''}
+      <div class="pick-list">
+        ${nWeak ? `<button class="pick" type="button" data-dk="weak" data-focus><b>⚡ 该复习的 + 不熟的</b><small>${nWeak} 张</small></button>` : ''}
+        <button class="pick" type="button" data-dk="all" ${nWeak ? '' : 'data-focus'} ${nAll ? '' : 'disabled'}><b>按上面的筛选抽</b><small>${esc(filterScope())}，${nAll} 张</small></button>
+        ${nDue ? `<button class="pick" type="button" data-dk="due"><b>今天该复习的</b><small>${nDue} 张</small></button>` : ''}
+        <button class="pick" type="button" data-dk="wrong" ${nW ? '' : 'disabled'}><b>只抽我错题对应的卡</b><small>${nW ? `${nW} 张` : '错题本空的，没有对应的卡'}</small></button>
+        <div class="pick pick-ch"><b>只抽一章</b><span class="sel"><select id="dkCh" aria-label="选一章">${chs.map(c => `<option value="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}（${c.cards.length}）</option>`).join('')}</select></span><button class="btn btn-y sm" type="button" data-dk="ch">抽这章</button></div>
+      </div>`);
+    sheet.onclick = e => { const b = e.target.closest('[data-dk]'); if (!b || b.disabled) return; const k = b.dataset.dk, ch = $('#dkCh')?.value; closeSheet(); startDeck(k, ch); };
   }
+  function startDeck(mode = 'all', ch) {
+    const all = allCards(), mem = memSet();
+    const list = mode === 'due' ? (() => { const due = new Set(cardDue()); return all.filter(x => due.has(x.key)); })()
+      : mode === 'weak' ? (() => { const w = new Set(weakKeys(S.p.cdue, S.p.mem)); return all.filter(x => w.has(x.key)); })()
+      : mode === 'wrong' ? wrongCards() : mode === 'ch' ? all.filter(x => x.c.id === ch && !mem.has(x.key)) : deckPool();
+    const pool = list.map(x => x.key);
+    if (!pool.length) { toast(mode === 'ch' ? '这一章的卡都标了“记住了” ✓ 在“已记住的”里能找回。' : S.cardView === 'fav' && mode === 'all' ? '还没有收藏的卡，先收藏几张再来抽 ⭐' : '这个范围没有卡可以抽 (・_・;)'); return; }
+    mix(pool);
+    const chT = mode === 'ch' ? S.d.chapters.find(c => c.id === ch) : null;
+    const label = mode === 'due' ? '今天该复习的' : mode === 'weak' ? '该复习的 + 不熟的' : mode === 'wrong' ? '错题对应的卡' : chT ? `第 ${chT.id} 章` : filterScope();
+    S.deck = { kind: 'card', keys: pool, i: 0, open: false, n: [0, 0, 0], again: {}, label, mode, ch };
+    renderDeck($('#panel'));
+    scrollTo({ top: barTop(), behavior: calm ? 'auto' : 'smooth' });
+  }
+  // 换卡：往后翻时当前这张飞出去，下一张从卡堆里升上来；往前翻从左边滑回来（q11）
   function deckMove(step) {
     const D = S.deck; if (!D) return;
-    if (step > 0 && S.p.mem.includes(D.keys[D.i])) D.memN++;
-    D.i = Math.max(0, Math.min(D.keys.length, D.i + step)); D.open = false;
-    renderDeck($('#panel'));
-    const top = $('#bar').offsetTop; if (scrollY > top) scrollTo({ top });
+    const go = () => {
+      D.i = Math.max(0, Math.min(D.keys.length, D.i + step)); D.open = false; D.ck = [];
+      deckRender();
+      const top = barTop(); if (scrollY > top) scrollTo({ top });
+      const c = $('.deck-card');
+      if (c && !calm && c.animate) c.animate(step > 0 ? [{ transform: 'translateY(14px) scale(.95)', opacity: .6 }, { transform: 'none', opacity: 1 }] : [{ transform: 'translateX(-30%) rotate(-6deg)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 280, easing: 'cubic-bezier(.3,1.2,.5,1)' });
+    };
+    const cur = $('.deck-card');
+    if (step > 0 && cur && !calm && cur.animate) cur.animate([{ transform: 'none' }, { transform: 'translateX(115%) rotate(14deg)', opacity: 0 }], { duration: 230, easing: 'cubic-bezier(.5,0,.8,.4)', fill: 'forwards' }).finished.then(go);
+    else go();
+  }
+  function rateCard(k) {
+    const D = S.deck; if (!D || !D.open || D.i >= D.keys.length) return;
+    const key = D.keys[D.i];
+    const d = rateMem(S.p.cdue, S.p.mem, key, k); if (d) logDay(S.p, 'mem', d);
+    if (k === 0 && (D.again[key] || 0) < 2) { D.again[key] = (D.again[key] || 0) + 1; D.keys.push(key); }
+    D.n[k]++; logDay(S.p, 'cr'); save();
+    deckMove(1);
   }
   function renderDeck(panel) {
     const D = S.deck, map = Object.fromEntries(allCards().map(x => [x.key, x]));
-    const scope = [S.star ? '★'.repeat(S.star) : '', S.cardView === 'fav' ? '只抽收藏' : S.cardView === 'mem' ? '只抽已记住' : '跳过已记住'].filter(Boolean).join(' · ');
+    D.keys = D.keys.filter(k => map[k]);
     let body;
-    if (D.i >= D.keys.length) {
-      body = `<div class="empty deck-end"><big>🎉</big>这一轮 ${D.keys.length} 张抽完了！${D.memN ? `<br>其中 ${D.memN} 张标了“记住了”。` : ''}<br><br>
-        <button class="btn btn-b" type="button" id="deckAgain">再洗一轮 🎲</button></div>`;
-    } else {
-      const x = map[D.keys[D.i]];
-      body = `<article class="card deck-card${D.open ? ' open' : ''}${S.p.fav.includes(x.key) ? ' fav' : ''}" data-key="${esc(x.key)}">
-        <small class="deck-ch">${esc(x.c.id)} ${esc(x.c.title)}</small>
+    if (D.i >= D.keys.length) body = deckEndHTML(D, '张', S.p.cdue);
+    else {
+      const x = map[D.keys[D.i]], left = D.keys.length - D.i, again = D.again[x.key];
+      body = `<div class="deck-stack${left > 1 ? ' l1' : ''}${left > 2 ? ' l2' : ''}"><article class="card deck-card${D.open ? ' open' : ''}${S.p.fav.includes(x.key) ? ' fav' : ''}" data-key="${esc(x.key)}" data-s="${x.k.stars}">
+        <small class="deck-ch">${esc(x.c.id)} ${esc(x.c.title)}${again ? '　<span class="again">刚才没想起来，再来一次</span>' : ''}${memTag(S.p.cdue, S.p.mem, x.key)}</small>
         <h3>${x.k.no ? `<span class="no num">${esc(x.k.no)}</span>` : ''}<span class="t">${esc(x.k.title)}</span>${starsHTML(x.k.stars)}</h3>
         ${D.open ? `<div class="md">${x.k.html}</div>${refsHTML(x.k)}` : `<button class="deck-flip" type="button" id="deckFlip">先想想这张讲了什么 🤔<b>点我翻开</b></button>`}
-        ${cardActsHTML(x.key)}
-      </article>
-      <div class="qnav"><button class="btn btn-ghost" type="button" id="deckPrev" ${D.i ? '' : 'disabled'}>上一张</button><button class="btn btn-b" type="button" id="deckNext">下一张</button></div>`;
+        ${cardActsHTML(x.key, true)}
+      </article></div>
+      ${D.open ? `<div class="rate" role="group" aria-label="给自己打分"><button class="r0" type="button" data-rate="0"><span>😵</span><b>没想起来</b></button><button class="r1" type="button" data-rate="1"><span>🤔</span><b>有点模糊</b></button><button class="r2" type="button" data-rate="2"><span>✅</span><b>记住了</b></button></div>
+        <div class="qnav"><button class="btn btn-ghost" type="button" id="deckPrev" ${D.i ? '' : 'disabled'}>上一张</button><span class="kbd-hint">键盘：1 / 2 / 3 打分</span></div>`
+      : `<div class="qnav"><button class="btn btn-ghost" type="button" id="deckPrev" ${D.i ? '' : 'disabled'}>上一张</button><button class="btn btn-b" type="button" id="deckNext">跳过这张</button></div>`}`;
     }
     panel.innerHTML = `<div class="deck">
       <div class="deck-top"><button class="btn btn-ghost sm" type="button" id="deckExit">${icon('back', 'style="width:16px;height:16px"')}回到列表</button>
-        <span class="deck-pos"><span class="num">${Math.min(D.i + 1, D.keys.length)} / ${D.keys.length}</span><small>${scope}</small></span></div>
+        <span class="deck-pos"><span class="num">${Math.min(D.i + 1, D.keys.length)} / ${D.keys.length}</span><small>${esc(D.label)}</small></span></div>
       <div class="qprog"><i style="width:${Math.min(D.i, D.keys.length) / D.keys.length * 100}%"></i></div>
       ${body}</div>`;
     $('#deckExit').onclick = () => { S.deck = null; renderCards(panel); };
-    $('#deckAgain')?.addEventListener('click', startDeck);
-    $('#deckFlip')?.addEventListener('click', () => { D.open = true; renderDeck(panel); });
+    $('#deckAgain')?.addEventListener('click', () => D.mode === 'due' && !cardDue().length ? openDeckPick() : startDeck(D.mode, D.ch));
+    $('#deckFlip')?.addEventListener('click', flipDeck);
     $('#deckPrev')?.addEventListener('click', () => deckMove(-1));
     $('#deckNext')?.addEventListener('click', () => deckMove(1));
     panel.onclick = e => {
-      const r = e.target.closest('.ref[data-q]'); if (r) { S.deck = null; goQuiz(r.dataset.q); return; }
+      if (clozeTap(e)) return;
+      const rt = e.target.closest('[data-rate]'); if (rt) { rateCard(+rt.dataset.rate); return; }
+      // 去做对应题时这一轮抽卡留着，回“考点”栏目接着抽（q11）
+      const r = e.target.closest('.ref[data-q]'); if (r) { goQuiz(r.dataset.q); toast('做完点上面的“考点”，回到刚才那张卡接着抽 🎲', { bottom: true, ms: 3200 }); return; }
       const b = e.target.closest('[data-cardact]'); if (b) cardAct(b);
     };
+  }
+  function flipDeck() {
+    const D = S.deck, panel = $('#panel'), card = $('.deck-card', panel);
+    if (!D || D.open || !card) return;
+    if (calm || !card.animate) { D.open = true; deckRender(); return; }
+    card.animate([{ transform: 'perspective(1000px) rotateY(0)' }, { transform: 'perspective(1000px) rotateY(90deg)' }], { duration: 170, easing: 'ease-in' }).finished.then(() => {
+      D.open = true; deckRender();
+      $('.deck-card', panel)?.animate([{ transform: 'perspective(1000px) rotateY(-90deg)' }, { transform: 'perspective(1000px) rotateY(0)' }], { duration: 380, easing: 'cubic-bezier(.3,1.3,.5,1)' });
+    });
   }
   function highlight(root, q) {
     if (!q) return;
@@ -1039,7 +1526,7 @@
     if (S.round) { const i = S.round.ids.indexOf(S.list[S.cur]); S.list = S.round.ids.slice(); S.cur = i < 0 ? 0 : i; return; }
     const f = S.p.f, wrong = new Set(S.p.wrong), due = new Set(f.mode === 'due' ? dueIds(S.p, S.qMap) : []);
     S.list = S.d.quiz.filter(q => (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && (!f.zd || q.zd) && (!f.hz || q.hz)
-      && (f.mode !== 'wrong' || wrong.has(q.id)) && (f.mode !== 'fresh' || !S.p.a[q.id]) && (f.mode !== 'due' || due.has(q.id))).map(q => q.id);
+      && (f.mode !== 'wrong' || wrong.has(q.id)) && (f.mode !== 'hard' || (S.p.miss[q.id] || 0) >= 2) && (f.mode !== 'fresh' || !S.p.a[q.id]) && (f.mode !== 'due' || due.has(q.id))).map(q => q.id);
     if (f.rand) shuffle(S.list, f.rand);
     const i = S.list.indexOf(S.p.last);
     S.cur = i < 0 ? 0 : i;
@@ -1056,49 +1543,238 @@
     const keepRound = S.round; S.round = null; buildList(); S.round = keepRound;
     const pool = S.list.map(id => S.qMap[id]).filter(q => q.st !== 'stop');
     const wrong = new Set(S.p.wrong);
-    const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-    const fresh = shuffle(pool.filter(q => !S.p.a[q.id])), miss = shuffle(pool.filter(q => S.p.a[q.id] && wrong.has(q.id))), rest = shuffle(pool.filter(q => S.p.a[q.id] && !wrong.has(q.id)));
+    const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const fresh = mix(pool.filter(q => !S.p.a[q.id])), miss = mix(pool.filter(q => S.p.a[q.id] && wrong.has(q.id))), rest = mix(pool.filter(q => S.p.a[q.id] && !wrong.has(q.id)));
     const ids = [...fresh, ...miss, ...rest].slice(0, 10).map(q => q.id);
     if (!ids.length) { toast('这个范围没有能做的题，换个筛选试试 (・_・;)'); return; }
-    S.round = { ids, res: {}, done: false };
+    S.round = { ids, res: {}, skip: new Set(), done: false, t0: Date.now() };
     S.list = ids.slice(); S.cur = 0; // 从第 1 道开始（buildList 会沿用当前位置）
     $('#panel').className = '';
     renderQuiz($('#panel'));
-    scrollTo({ top: $('#bar').offsetTop, behavior: calm ? 'auto' : 'smooth' });
+    toQuiz(true);
   }
+  /* 再做一遍（q26）：当前筛选范围的题不管对错全部重做。这一遍的作答只存在 S.p.redo（中途退出能接着做），
+     不写 p.a / wrong / due / miss / h / log / streak / last，所以错题本、复习安排、进度、正确率都不变。
+     进行中 S.round 和 S.p.redo 是同一个对象，靠 R.redo 区分；题可能多，不用来 10 题的格子和小画 */
+  function redoPool() {
+    const keep = S.round; S.round = null; buildList(); S.round = keep;
+    return S.list.filter(id => S.qMap[id].st !== 'stop');
+  }
+  function redoStart(ids) {
+    S.p.redo = { redo: true, ids, all: S.p.redo?.all || ids, a: {}, res: {}, cur: 0, done: false, streak: 0 };
+    save(); redoEnter();
+  }
+  function redoEnter() {
+    const R = S.p.redo;
+    S.round = R; S.list = R.ids.slice(); S.cur = Math.min(R.cur || 0, R.ids.length - 1);
+    $('#panel').className = '';
+    renderQuiz($('#panel'));
+    toQuiz(true);
+  }
+  // 接着做：题库更新后，改成不计分或删掉的题移出，旧作答按现在的标答重算对错
+  function redoResume() {
+    const R = S.p.redo, valid = id => S.qMap[id] && S.qMap[id].st !== 'stop';
+    R.ids = R.ids.filter(valid); R.all = R.all.filter(valid);
+    if (!R.ids.length) { delete S.p.redo; save(); toast('上次那一遍的题都不算分了，重新开始吧', { bottom: true }); return; }
+    const a = {}, res = {};
+    for (const id of R.ids) if (R.a[id]) { const ok = R.a[id][0] === S.qMap[id].ans ? 1 : 0; a[id] = [R.a[id][0], ok]; res[id] = ok; }
+    R.a = a; R.res = res;
+    redoEnter();
+  }
+  function redoChoose() {
+    const ids = redoPool();
+    if (!ids.length) { toast('这个范围没有能做的题，换个筛选试试 (・_・;)'); return; }
+    const f = S.p.f, ch = f.ch && S.d.chapters.find(c => c.id === f.ch), mode = { fresh: '没做过的', wrong: '错题本', hard: '顽固错题', due: '今日复习' }[f.mode];
+    openSheet(`<h2 id="sheetTitle">🔁 再做一遍</h2><p><b>${ch ? esc(ch.id + ' ' + ch.title) : '全部章节'}${mode ? ' · ' + mode : ''}</b>，共 <b class="num">${ids.length}</b> 道，不管上次对错都重新做。</p>
+      <p>这一遍的对错不进错题本，也不改复习安排、进度和正确率。中途退出会存档，下次接着做。</p>
+      <div class="redo-opts"><button class="chip" type="button" id="redoRand" aria-pressed="${!!f.rand}">🎲 打乱题目顺序</button></div>
+      <button class="btn btn-b" type="button" id="redoGoNow" style="width:100%" data-focus>开始</button>`);
+    $('#redoRand').onclick = e => e.currentTarget.setAttribute('aria-pressed', e.currentTarget.getAttribute('aria-pressed') !== 'true');
+    $('#redoGoNow').onclick = () => {
+      const pos = new Map(S.d.quiz.map((q, k) => [q.id, k]));
+      const list = $('#redoRand').getAttribute('aria-pressed') === 'true' ? redoMix(ids) : ids.slice().sort((x, y) => pos.get(x) - pos.get(y));
+      closeSheet(); delete S.p.redo; redoStart(list);
+    };
+  }
+  function redoMix(arr) { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  function openRedo() {
+    const R = S.p.redo;
+    if (!R) { redoChoose(); return; }
+    if (R.done) { redoResume(); return; }
+    openSheet(`<h2 id="sheetTitle">上次的还没做完</h2><p>上次这一遍有 <b class="num">${R.ids.length}</b> 道，已经答了 <b class="num">${Object.keys(R.a).length}</b> 道。</p>
+      <div class="acts redo-acts"><button class="btn btn-b" type="button" id="redoCont" data-focus>接着做</button><button class="btn btn-ghost" type="button" id="redoNew">放弃，按现在的范围重新开始</button></div>`);
+    $('#redoCont').onclick = () => { closeSheet(); redoResume(); };
+    $('#redoNew').onclick = () => { closeSheet(); delete S.p.redo; save(); paintRedoCta(); redoChoose(); };
+  }
+  function paintRedoCta() {
+    const el = $('#redoSub'); if (!el) return;
+    const R = S.p.redo;
+    el.textContent = R ? (R.done ? '上一遍做完了，点开看成绩' : `接着做：第 ${Math.min((R.cur || 0) + 1, R.ids.length)} / ${R.ids.length} 道`) : `这个范围 ${S.list.filter(id => S.qMap[id].st !== 'stop').length} 道，不管对错都重做，错题本不变`;
+  }
+  function paintRedoTop() {
+    const el = $('#redoNote'), R = S.round; if (!el || !R?.redo) return;
+    const right = Object.values(R.res).filter(x => x === 1).length, miss = Object.values(R.res).filter(x => x === 0).length;
+    el.textContent = `这一遍：对 ${right} · 错 ${miss} · 还有 ${R.ids.length - right - miss} 道 · 错题本不变`;
+  }
+  function redoEnd(panel) {
+    const R = S.round, n = R.ids.length, right = R.ids.filter(id => R.res[id] === 1).length, missed = R.ids.filter(id => R.res[id] === 0), skipped = n - right - missed.length;
+    const first = !R.shown; R.shown = true; save();
+    hideVerdict();
+    const msg = right === n ? '全对！这一遍完美 💯' : right >= n * .8 ? '很稳 😎 错的再看看。' : right >= n * .6 ? '还不错 🙂 把错的弄懂就行。' : '这遍当热身 🫂 错的看一眼解析再来。';
+    panel.innerHTML = `<div class="round-end" id="roundEnd"><span class="re-b r1" aria-hidden="true"></span><span class="re-b r2" aria-hidden="true"></span>
+      <div class="re-score"><b class="num">${right}</b><small class="num"> / ${n}</small></div>
+      <h2>${msg}</h2><p>${skipped ? `跳过 ${skipped} 道。` : ''}错题本和复习安排都没变。</p>
+      ${missed.length ? `<p>这一遍错的（点题号看解析）：</p><div class="refs">${missed.map(id => `<button class="ref num miss" type="button" data-q="${esc(id)}">${esc(id)}</button>`).join('')}</div>` : ''}
+      <div class="acts">${missed.length ? `<button class="btn btn-b" type="button" id="redoMiss">只重做错的 ${missed.length} 道</button>` : ''}<button class="btn ${missed.length ? 'btn-ghost' : 'btn-b'}" type="button" id="redoAll">整遍重来（${R.all.length} 道）</button><button class="btn btn-ghost" type="button" id="redoExit">回到刷题</button></div></div>`;
+    const again = ids => { const all = R.all; S.p.redo = { all }; redoStart(ids); };
+    $('#redoMiss')?.addEventListener('click', () => again(missed.slice()));
+    $('#redoAll').onclick = () => again(R.all.slice());
+    $('#redoExit').onclick = () => { delete S.p.redo; S.round = null; save(); panel.className = 'quiz-panel'; renderQuiz(panel); };
+    panel.onclick = e => { const r = e.target.closest('.ref[data-q]'); if (r) redoPeek(r.dataset.q); };
+    if (first && right >= n * .8) { const rc = $('#roundEnd').getBoundingClientRect(); CF.burst(rc.left + rc.width / 2, rc.top + 40, 46, { speed: 760 }); sfx.party(); }
+  }
+  // 成绩页点错题的题号：弹层里看题、这一遍选的和解析，不离开成绩页
+  function redoPeek(id) {
+    const q = S.qMap[id], a = S.round?.a?.[id]; if (!q || !a) return;
+    openSheet(`<h2 id="sheetTitle" class="num">${esc(id)}</h2><p class="stem">${q.stem}</p><div class="opts">${q.opts.map((o, i) => o ? `<button class="opt ${i === q.ans ? 'right' : i === a[0] ? 'wrong' : 'dim'}" type="button" disabled><span class="ink"></span><span class="k"><b>${L5[i]}</b>${CK_SVG}</span><span class="tx">${o}</span></button>` : '').join('')}</div>${explainHTML(q, false, true)}`);
+    negHL($('.stem', sheet));
+    bindPeek(sheet);
+    sheet.onclick = e => { if (e.target.closest('[data-card]')) closeSheet(); }; // “到考点卡里看整章”会跳走，弹层跟着关
+  }
+  /* 来 10 题结算（q14 ⑨）：格子一个个翻开，分数滚上去，盖个印章，最后出一张这一轮的几何小画。
+     动画只在第一次显示时放；切栏目回来、动画少一点时直接显示结果。等待都用 setTimeout（页面在后台时动画帧会暂停） */
   function roundEnd(panel) {
     const R = S.round, n = R.ids.length, right = R.ids.filter(id => R.res[id] === 1).length, missed = R.ids.filter(id => R.res[id] === 0), skipped = R.ids.filter(id => R.res[id] == null).length;
-    const say = right === n ? '全对！这一轮完美 💯' : right >= n * .8 ? '很稳 😎 错的几道看看考点卡。' : right >= n * .6 ? '还不错 🙂 把错的弄懂就行。' : '这轮当热身 🫂 错的看一眼解析再来。';
-    panel.innerHTML = `<div class="round-end">
-      <div class="big num">${right}<small> / ${n}</small></div><h2>${say}</h2>
-      ${skipped ? `<p>跳过了 ${skipped} 道。</p>` : ''}
+    R.t1 = R.t1 || Date.now();
+    const sec = Math.max(1, Math.round((R.t1 - R.t0) / 1000));
+    const st = right === n ? ['完美', 'var(--ok-edge)', '全对！这一轮完美 💯'] : right >= n * .8 ? ['很稳', 'var(--b-edge)', '很稳 😎 错的几道看看考点卡。'] : right >= n * .6 ? ['不错', 'var(--y-edge)', '还不错 🙂 把错的弄懂就行。'] : ['热身', 'var(--c-edge)', '这轮当热身 🫂 错的看一眼解析再来。'];
+    const res = R.ids.map(id => R.res[id] === 1 ? 1 : R.res[id] === 0 ? 0 : -1);
+    const quiet = calm || R.shown; R.shown = true;
+    hideVerdict();
+    panel.innerHTML = `<div class="round-end" id="roundEnd"><span class="re-b r1" aria-hidden="true"></span><span class="re-b r2" aria-hidden="true"></span>
+      <div class="re-cells" id="reCells" style="--n:${n}" aria-hidden="true">${res.map(() => '<i></i>').join('')}</div>
+      <div class="re-score"><b class="num" id="reN">${quiet ? right : 0}</b><small class="num"> / ${n}</small><span class="stamp" id="stamp" style="--sc:${st[1]}${quiet ? ';opacity:1' : ''}">${st[0]}</span></div>
+      <h2>${st[2]}</h2><p>用时 <span class="num">${sec >= 60 ? `${Math.floor(sec / 60)} 分 ` : ''}${sec % 60} 秒</span>${skipped ? `，跳过 ${skipped} 道` : ''}</p>
       ${missed.length ? `<p>这轮错的（点题号再看一遍）：</p><div class="refs">${missed.map(id => `<button class="ref num miss" type="button" data-q="${esc(id)}">${esc(id)}</button>`).join('')}</div>` : ''}
+      <figure class="re-art"><img id="reArt" alt="这一轮的几何小画：答对的题是实心形状，错的是虚线"><figcaption>这一轮的小画 · 手机长按、电脑右键可以保存</figcaption></figure>
       <div class="acts"><button class="btn btn-b" type="button" id="roundAgain">再来 10 题 ⚡</button><button class="btn btn-ghost" type="button" id="roundExit">回到刷题</button></div></div>`;
     $('#roundAgain').onclick = startRound;
     $('#roundExit').onclick = () => { S.round = null; panel.className = 'quiz-panel'; renderQuiz(panel); };
     panel.onclick = e => { const r = e.target.closest('.ref[data-q]'); if (r) { S.round = null; goQuiz(r.dataset.q); } };
-    if (right >= n * .8) { const r = panel.querySelector('.big').getBoundingClientRect(); confetti(r.left + r.width / 2, r.top + 20, 30, 300); }
+    const card = $('#roundEnd'), cells = $$('#reCells i'), img = $('#reArt');
+    const flip = (c, k) => { const x = res[k]; c.className = x === 1 ? 'r' : x === 0 ? 'w' : 's'; c.textContent = x === 1 ? '✓' : x === 0 ? '✕' : '–'; };
+    const setArt = () => { if (card.isConnected) img.src = makeArt(res, S.d.name); };
+    const art = () => document.fonts?.load ? document.fonts.load('700 30px Fredoka', '0123456789/').then(setArt, setArt) : setArt();
+    if (quiet) { cells.forEach(flip); img.style.opacity = 1; art(); return; }
+    const later = (fn, ms) => setTimeout(() => { if (card.isConnected) fn(); }, ms);
+    cells.forEach((c, k) => later(() => {
+      anim(c, [{ transform: 'rotateY(0)' }, { transform: 'rotateY(90deg)' }], { duration: 110, easing: IN });
+      later(() => { flip(c, k); anim(c, [{ transform: 'rotateY(-90deg)' }, { transform: 'none' }], {}); }, 110);
+      sfx.tick(k);
+    }, 250 + k * 90));
+    const num = $('#reN'), t0 = performance.now() + 300, dur = 900;
+    const step = now => { if (!num.isConnected) return; const k = Math.max(0, Math.min(1, (now - t0) / dur)); num.textContent = Math.round(right * (1 - (1 - k) ** 3)); if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+    later(() => { num.textContent = right; }, 300 + dur + 50);
+    later(() => {
+      const sp = $('#stamp'); sp.style.opacity = 1;
+      anim(sp, [{ transform: 'scale(2.6) rotate(-24deg)', opacity: 0 }, { transform: 'scale(.92) rotate(-12deg)', opacity: 1, offset: .55 }, { transform: 'rotate(-12deg)' }], { duration: 520, easing: OUT });
+      anim(card, [{ transform: 'none' }, { transform: 'translateY(3px)', offset: .3 }, { transform: 'none' }], { duration: 260, delay: 230, easing: OUT });
+      sfx.stamp();
+      if (right >= n * .8) later(() => { const rc = num.getBoundingClientRect(); CF.burst(rc.left + rc.width / 2, rc.top + 20, 46, { speed: 760 }); sfx.party(); }, 260);
+      art(); img.style.opacity = 1;
+      anim(img, [{ opacity: 0, transform: 'translateY(10px) rotate(-3deg) scale(.96)' }, { opacity: 1, transform: 'none' }], { delay: 300, fill: 'backwards' });
+    }, 250 + n * 90 + 250);
+  }
+  /* 几何小画：一道题一个形状，对的实心（软胶高光）、错的红色虚线、跳过的灰色点线；位置按日期和这轮对错固定随机 */
+  function makeArt(res, name) {
+    const W = 600, cv = document.createElement('canvas'); cv.width = cv.height = W; const g = cv.getContext('2d');
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches, ink = dark ? '#F4F4F7' : '#1E1E24';
+    let seed = res.reduce((h, x, k) => Math.imul(h ^ ((x + 2) * (k + 7)), 2654435761) >>> 0, new Date().getDate() * 97 + 13);
+    const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    g.fillStyle = dark ? '#1F1F27' : '#FFF9EC'; g.fillRect(0, 0, W, W);
+    const cols = ['#FFD43B', '#FF6B6B', '#38D9A9', '#4DABF7', '#9775FA'];
+    const spots = []; for (let y = 0; y < 3; y++) for (let x = 0; x < 4; x++) spots.push([x, y]);
+    for (let i = spots.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [spots[i], spots[j]] = [spots[j], spots[i]]; }
+    const rr = (x, y, w, h, r) => { if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); };
+    res.forEach((x, k) => {
+      const [cx, cy] = spots[k], px = 90 + cx * 140 + (rnd() - .5) * 60, py = 110 + cy * 160 + (rnd() - .5) * 60, sz = 70 + rnd() * 70, rot = rnd() * Math.PI;
+      const col = cols[(k + Math.floor(rnd() * 5)) % 5], sh = ['dot', 'sq', 'ring', 'half', 'star', 'tri'][Math.floor(rnd() * 6)];
+      g.save(); g.translate(px, py); g.rotate(rot);
+      g.beginPath(); const h = sz / 2;
+      if (sh === 'dot') g.arc(0, 0, h, 0, 6.283);
+      else if (sh === 'sq') rr(-h, -h, sz, sz, sz * .26);
+      else if (sh === 'ring') { g.arc(0, 0, h, 0, 6.283); g.moveTo(h * .5, 0); g.arc(0, 0, h * .5, 0, 6.283, true); }
+      else if (sh === 'half') g.arc(0, 0, h, 0, Math.PI);
+      else if (sh === 'star') { for (let i = 0; i < 8; i++) { const r = i % 2 ? h * .4 : h, a = i * Math.PI / 4; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } g.closePath(); }
+      else { g.moveTo(0, -h); g.lineTo(h, h * .8); g.lineTo(-h, h * .8); g.closePath(); }
+      if (x === 1) {
+        g.shadowColor = '#0000004d'; g.shadowBlur = 16; g.shadowOffsetY = 8;
+        const gr = g.createRadialGradient(-h * .35, -h * .4, 2, 0, 0, h * 1.1); gr.addColorStop(0, '#ffffffcc'); gr.addColorStop(.35, col); gr.addColorStop(1, col);
+        g.fillStyle = gr; g.fill('evenodd');
+      } else { g.setLineDash(x === 0 ? [10, 9] : [2, 10]); g.lineWidth = 6; g.lineCap = 'round'; g.strokeStyle = x === 0 ? '#FF6B6B' : (dark ? '#6C6C78' : '#ADB5BD'); g.stroke(); }
+      g.restore();
+    });
+    for (let k = 0; k < 14; k++) { g.fillStyle = ink; g.globalAlpha = .8; g.beginPath(); g.arc(30 + rnd() * 540, 30 + rnd() * 500, 2 + rnd() * 4, 0, 6.283); g.fill(); }
+    g.globalAlpha = 1;
+    const day = dayBase(), right = res.filter(x => x === 1).length;
+    g.fillStyle = ink; g.font = '700 30px Fredoka, ui-rounded, sans-serif'; g.fillText(`${day.getMonth() + 1}/${day.getDate()}  ${right}/${res.length}`, 34, W - 36);
+    g.font = '900 26px ui-rounded, "PingFang SC", "Microsoft YaHei", sans-serif'; g.textAlign = 'right'; g.fillText(name || '', W - 34, W - 38);
+    try { return cv.toDataURL('image/png'); } catch (_) { return ''; }
+  }
+  /* 手机筛选区收成一行范围条（q14 ⑫）：平时只显示“范围 · 几道 · 开了哪些开关”，点开才是全部筛选；电脑宽屏左栏照常全显示 */
+  function rangeText() {
+    const f = S.p.f, ch = f.ch && S.d.chapters.find(c => c.id === f.ch);
+    const mode = { fresh: '没做过的', wrong: '错题本', hard: '🧱 顽固错题', due: '📅 今日复习' }[f.mode] || '';
+    const st = { ok: '有依据', q: '未核实', warn: '看条件' }[f.stt];
+    return [`<b>${ch ? esc(ch.id + ' ' + ch.title) : '全部章节'}</b>`, (mode ? mode + ' ' : '') + `<span class="num">${S.list.length}</span> 道`, f.src && esc(f.src), st && '只看' + st,
+      f.zd && '🎯 重点', f.hz && '🎙️ 互助角', f.stop && '含不计分', f.rand && '🎲 随机', prefs.auto && '⏩ 自动下一题', prefs.sfx && '🔔'].filter(Boolean).join(' · ');
+  }
+  function paintRange() { const t = $('#rangeT'); if (t) t.innerHTML = rangeText(); paintRedoCta(); }
+  function syncRange() {
+    const b = $('#rangeBtn'), body = $('#rangeBody'); if (!b) return;
+    b.setAttribute('aria-expanded', !!S.rangeOpen); body.classList.toggle('open', !!S.rangeOpen);
+    body.inert = !S.rangeOpen && !wide(); // 收起来时里面的开关不让 Tab 到
+  }
+  wideMQ.addEventListener?.('change', () => S && syncRange());
+  // 来 10 题的格子（q14 ⑨）：对的绿、错的红、跳过的灰，当前这道描边
+  function paintCells(pulse) {
+    const R = S.round, box = $('#cells'); if (!R || !box) return;
+    [...box.children].forEach((c, k) => { const id = R.ids[k], x = R.res[id]; c.className = (x === 1 ? 'r' : x === 0 ? 'w' : R.skip.has(id) ? 's' : '') + (k === S.cur ? ' cur' : ''); });
+    if (pulse) anim(box.children[S.cur], [{ transform: 'scale(1.5,1.8)' }, { transform: 'none' }], {});
   }
   function renderQuiz(panel, rebuild) {
     const d = S.d, f = S.p.f;
     panel.onclick = null;
+    if (S.round?.redo) {
+      if (S.round.done) { redoEnd(panel); return; }
+      panel.innerHTML = `<div class="round-top"><span><b>🔁 再做一遍</b><small id="redoNote"></small></span><button class="btn btn-ghost sm" type="button" id="redoQuit">先退出</button></div>
+        <div id="quiz"></div>
+        <div class="qnav" id="qnav"><button class="btn btn-ghost" type="button" id="prevQ">上一题</button><button class="btn btn-b" type="button" id="nextQ">下一题</button></div>`;
+      $('#redoQuit').onclick = () => { S.round = null; save(); panel.className = 'quiz-panel'; renderQuiz(panel); toast('进度存好了，下次点“再做一遍”接着做 👌', { bottom: true, ms: 2600 }); };
+      $('#prevQ').onclick = prevQuestion;
+      $('#nextQ').onclick = nextQuestion;
+      buildList(); paintQuestion(); return;
+    }
     if (S.round) {
       if (S.round.done) { roundEnd(panel); return; }
-      panel.innerHTML = `<div class="round-top"><span><b>⚡ 来 10 题</b><small>做完看这一轮的成绩</small></span><button class="btn btn-ghost sm" type="button" id="roundQuit">不做了</button></div>
+      panel.innerHTML = `<div class="round-top"><span><b>⚡ 来 ${S.round.ids.length} 题</b><small>做完看这一轮的成绩</small></span><button class="btn btn-ghost sm" type="button" id="roundQuit">不做了</button></div>
+        <div class="cells" id="cells" style="--n:${S.round.ids.length}" aria-hidden="true">${'<i></i>'.repeat(S.round.ids.length)}</div>
         <div id="quiz"></div>
         <div class="qnav" id="qnav"><button class="btn btn-ghost" type="button" id="prevQ">上一题</button><button class="btn btn-b" type="button" id="nextQ">下一题</button></div>`;
       $('#roundQuit').onclick = () => { S.round = null; panel.className = 'quiz-panel'; renderQuiz(panel); toast('好，回到正常刷题 👌', { bottom: true, ms: 2000 }); };
-      $('#prevQ').onclick = () => { if (S.cur > 0) { S.cur--; paintQuestion(); } };
+      $('#prevQ').onclick = prevQuestion;
       $('#nextQ').onclick = nextQuestion;
       buildList(); paintQuestion(); return;
     }
     const chs = d.chapters.filter(c => !c.appendix).map(c => [c.id, c.title, d.quiz.filter(q => q.ch === c.id && (f.stop || q.st !== 'stop')).length]).filter(c => c[2]);
     const srcs = [...new Set(d.quiz.map(q => q.src))];
     const sts = [['ok', '只看有依据'], ['q', '只看未核实'], ['warn', '只看看条件']].map(([k, t]) => [k, t, d.quiz.filter(q => q.st === k).length]).filter(x => x[2]);
-    const nDue = dueIds(S.p, S.qMap).length;
+    const nDue = dueIds(S.p, S.qMap).length, nHard = hardIds().length;
     panel.innerHTML = `<div class="qside">
       ${nDue && f.mode !== 'due' ? `<button class="review-cta" type="button" id="dueGo"><span class="ico">📅</span><span class="t"><strong>今日复习 <span class="num">${nDue}</span> 道</strong><small>以前做错的题，隔 1、3、7 天各考一次</small></span>${icon('right')}</button>` : ''}
-      <div class="filters wrapf">
+      <button class="range" type="button" id="rangeBtn" aria-expanded="${!!S.rangeOpen}" aria-controls="rangeBody"><span class="ri" aria-hidden="true">🔎</span><span class="t"><span class="sr">筛选范围：</span><span id="rangeT"></span></span>${icon('chev', 'class="i chev"')}</button>
+      <div class="range-body${S.rangeOpen ? ' open' : ''}" id="rangeBody"><div><div class="filters wrapf">
         <span class="sel"><select id="fCh" aria-label="按章节筛选"><option value="">全部章节</option>${chs.map(([id, t, n]) => `<option value="${esc(id)}"${f.ch === id ? ' selected' : ''}>${esc(id)} ${esc(t)}（${n}）</option>`).join('')}</select></span>
         ${srcs.length > 1 ? `<span class="sel"><select id="fSrc" aria-label="按来源筛选"><option value="">全部来源</option>${srcs.map(s => `<option${f.src === s ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></span>` : ''}
         ${sts.length > 1 ? `<span class="sel"><select id="fSt" aria-label="按可信度筛选"><option value="">全部可信度</option>${sts.map(([k, t, n]) => `<option value="${k}"${f.stt === k ? ' selected' : ''}>${t}（${n}）</option>`).join('')}</select></span>` : ''}
@@ -1106,12 +1782,16 @@
         ${d.quiz.some(q => q.hz) ? `<button class="chip" type="button" id="fHz" aria-pressed="${!!f.hz}">🎙️ 互助角</button>` : ''}
         <button class="chip" type="button" data-mode="fresh" aria-pressed="${f.mode === 'fresh'}">没做过的</button>
         <button class="chip" type="button" data-mode="wrong" aria-pressed="${f.mode === 'wrong'}">错题本</button>
+        ${nHard || f.mode === 'hard' ? `<button class="chip" type="button" data-mode="hard" aria-pressed="${f.mode === 'hard'}">🧱 顽固错题 <span class="n num">${nHard}</span></button>` : ''}
         ${nDue || f.mode === 'due' ? `<button class="chip" type="button" data-mode="due" aria-pressed="${f.mode === 'due'}">📅 今日复习 <span class="n num" id="nDue">${nDue}</span></button>` : ''}
         <button class="chip" type="button" id="fRand" aria-pressed="${!!f.rand}">🎲 随机顺序</button>
         <button class="chip" type="button" id="fStop" aria-pressed="${!!f.stop}">显示不计分题</button>
-      </div>
+        <button class="chip" type="button" id="fAuto" aria-pressed="${!!prefs.auto}">⏩ 答对自动下一题</button>
+        <button class="chip" type="button" data-sfx aria-pressed="${!!prefs.sfx}">🔔 音效和震动</button>
+      </div></div></div>
       <button class="round-cta" type="button" id="roundGo"><span class="ico">⚡</span><span class="t"><strong>来 10 题</strong><small>从上面这个范围抽 10 道，先抽没做过的</small></span>${icon('right')}</button>
-      <button class="btn btn-ghost sm weak-btn" type="button" id="weakGo">📊 哪几章最弱？</button>
+      <button class="round-cta redo-cta" type="button" id="redoGo"><span class="ico">🔁</span><span class="t"><strong>再做一遍</strong><small id="redoSub"></small></span>${icon('right')}</button>
+      <div class="side-btns"><button class="btn btn-ghost sm" type="button" id="weakGo">📊 哪几章最弱？</button><button class="btn btn-ghost sm" type="button" id="printGo">🖨️ 错题速查单</button></div>
       </div><div class="qmain">
       <div id="quiz"></div>
       <div class="qnav" id="qnav">
@@ -1119,7 +1799,13 @@
         <button class="btn btn-b" type="button" id="nextQ">下一题</button>
       </div></div>`;
     $('#roundGo').onclick = startRound;
+    $('#redoGo').onclick = openRedo;
     $('#weakGo').onclick = showWeak;
+    $('#printGo').onclick = showPrint;
+    $('#rangeBtn').onclick = () => { S.rangeOpen = !S.rangeOpen; syncRange(); };
+    syncRange();
+    $('[data-sfx]', panel).onclick = () => { toggleSfx(); paintRange(); };
+    $('#fAuto').onclick = e => { prefs.auto = !prefs.auto; savePrefs(); e.currentTarget.setAttribute('aria-pressed', prefs.auto); paintRange(); toast(prefs.auto ? '答对后 1 秒多自动跳下一题 ⏩ 答错的还是停下来给你看解析。' : '关掉了，答完自己点“继续”', { bottom: true, ms: 3000 }); };
     $('#dueGo')?.addEventListener('click', () => startDue());
     const refilter = () => { S.p.last = S.list[S.cur] || S.p.last; save(); buildList(); paintQuestion(); };
     $('#fCh').onchange = e => { f.ch = e.target.value; refilter(); };
@@ -1129,7 +1815,7 @@
       f.mode = f.mode === b.dataset.mode ? '' : b.dataset.mode;
       $$('[data-mode]', panel).forEach(x => x.setAttribute('aria-pressed', f.mode === x.dataset.mode)); refilter();
       // 当前题可能没变，只有题数变了，提示一下筛出来多少道
-      toast(f.mode === 'wrong' ? `只看错题：${S.list.length} 道 📕` : f.mode === 'due' ? `今日复习：${S.list.length} 道 📅 做完一道少一道。` : f.mode === 'fresh' ? `只看没做过的：${S.list.length} 道 ✏️` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 });
+      toast(f.mode === 'wrong' ? `只看错题：${S.list.length} 道 📕` : f.mode === 'hard' ? `顽固错题：${S.list.length} 道 🧱 错过两次以上的，考前重点看。` : f.mode === 'due' ? `今日复习：${S.list.length} 道 📅 做完一道少一道。` : f.mode === 'fresh' ? `只看没做过的：${S.list.length} 道 ✏️` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 });
       flash($('#quiz'));
     });
     $('#fZd') && ($('#fZd').onclick = e => { f.zd = !f.zd; e.currentTarget.setAttribute('aria-pressed', f.zd); refilter(); toast(f.zd ? `老师划的重点相关：${S.list.length} 道 🎯` : `现在这个范围：${S.list.length} 道`, { bottom: true, ms: 2200 }); flash($('#quiz')); });
@@ -1141,78 +1827,257 @@
       buildList(); S.cur = 0; paintQuestion();
       toast(f.rand ? '题目顺序打乱了 🎲 做过的记录都还在。' : '换回原来的顺序了');
     };
-    $('#prevQ').onclick = () => { if (S.cur > 0) { S.cur--; paintQuestion(); } };
+    $('#prevQ').onclick = prevQuestion;
     $('#nextQ').onclick = nextQuestion;
     buildList();
     paintQuestion();
+    if (!prefs.tipX && matchMedia('(pointer:coarse)').matches) { prefs.tipX = true; savePrefs(); setTimeout(() => toast('小技巧：长按选项能把它划掉，做排除法 ✂️', { bottom: true, ms: 3600 }), 900); }
+  }
+
+  /* 电脑键盘（q11）：刷题 1–5 / A–E 选答案，空格、回车下一题，左右键换题；抽卡空格翻开，1 / 2 / 3 打分。
+     在输入框里打字、开着弹层时不管；焦点在按钮上按空格回车，交给按钮自己 */
+  addEventListener('keydown', e => {
+    if (!S || !$('#panel') || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (e.target.closest?.('input,textarea,select,[contenteditable]') || anyLayer()) return;
+    const k = e.key, onBtn = !!e.target.closest?.('button,a'), go = (el, ev = true) => { if (!el || el.disabled) return; if (ev) e.preventDefault(); el.click(); };
+    if (S.p.tab === 2 && $('#quiz')) {
+      const i = k.length === 1 ? ('12345'.includes(k) ? +k - 1 : 'abcde'.indexOf(k.toLowerCase())) : -1;
+      // 键盘选的先亮一下再提交（q14 ⑧）
+      if (i >= 0) { const o = $(`#quiz .opt[data-i="${i}"]:not([disabled])`); if (o && !o.classList.contains('x') && !o.classList.contains('kbd')) { e.preventDefault(); o.classList.add('kbd'); setTimeout(() => { o.classList.remove('kbd'); if (o.isConnected && !o.disabled) o.click(); }, calm ? 0 : 110); } return; }
+      if ((k === 'Enter' || k === ' ') && !onBtn) go(VERD.classList.contains('on') ? $('#goNext') : $('#nextQ'));
+      else if (k === 'ArrowRight') go(VERD.classList.contains('on') ? $('#goNext') : $('#nextQ'));
+      else if (k === 'ArrowLeft') { hideVerdict(); go($('#prevQ')); }
+    } else if (S.deck && S.p.tab === (S.deck.kind === 'subj' ? 3 : 0)) {
+      const D = S.deck;
+      if ((k === ' ' || k === 'Enter') && !onBtn && !D.open) { e.preventDefault(); flipDeck(); }
+      else if (k === 'Enter' && !onBtn && D.open) go($('#sugGo'));
+      else if ('123'.includes(k) && k.length === 1 && D.open) { e.preventDefault(); (D.kind === 'subj' ? rateSubj : rateCard)(+k - 1); }
+      else if (k === 'ArrowRight' && !D.open) go($('#deckNext'));
+      else if (k === 'ArrowLeft') go($('#deckPrev'));
+    }
+  });
+
+  /* 错题速查单（q11）：这科的错题按章排好，后面附上对应的考点卡，用浏览器打印（能存成 PDF） */
+  function showPrint() {
+    const order = Object.fromEntries(S.d.chapters.map((c, i) => [c.id, i]));
+    const qs = S.p.wrong.map(id => S.qMap[id]).filter(q => q && q.st !== 'stop').sort((a, b) => (order[a.ch] ?? 99) - (order[b.ch] ?? 99) || (S.p.miss[b.id] || 0) - (S.p.miss[a.id] || 0));
+    if (!qs.length) { toast('错题本空空的，没有可以打印的 🏆', { y: true }); return; }
+    const nos = [...new Set(qs.map(q => q.card).filter(Boolean))], cards = nos.map(cardByNo).filter(Boolean);
+    openSheet(`<h2 id="sheetTitle">错题速查单 🖨️</h2>
+      <p>把${esc(S.d.name)}的 <b>${qs.length}</b> 道错题（附答案和解析）和对应的 <b>${cards.length}</b> 张考点卡排成几页，考前翻一遍。</p>
+      <p class="tip">${inWeChat ? '微信里打印不了：点右上角“在浏览器打开”再来。' : '点下面的按钮会打开打印；不想打印纸质的，在打印里选“存储为 PDF”就行。'}</p>
+      <div class="acts"><button class="btn btn-b" type="button" id="doPrint" data-focus>打印 / 存成 PDF</button><button class="btn btn-ghost" type="button" data-close>先不了</button></div>`);
+    $('#doPrint').onclick = () => {
+      closeSheet();
+      $('#printSheet')?.remove();
+      const d = dayBase();
+      document.body.insertAdjacentHTML('beforeend', `<div id="printSheet"><h1>${esc(S.d.name)} · 错题速查单</h1>
+        <p class="pmeta">${d.getMonth() + 1} 月 ${d.getDate()} 日 · 错题 ${qs.length} 道 · 考点卡 ${cards.length} 张 · ${AUTHOR}整理，仅供参考</p>
+        <h2>错题</h2>${qs.map((q, n) => `<div class="pq"><div class="pq-h"><b class="num">${n + 1}.</b> <span class="pid">${esc(q.id)}</span>${S.p.miss[q.id] >= 2 ? ` <span class="pmiss">错过 ${S.p.miss[q.id]} 次</span>` : ''}</div>
+          <div class="pstem">${q.stem}</div><ol class="popts">${q.opts.map((o, i) => `<li class="${i === q.ans ? 'ans' : ''}"><b>${L5[i]}</b> ${o || '（缺）'}</li>`).join('')}</ol>
+          <div class="pex"><b>答案 ${L5[q.ans] || '—'}</b>${q.card ? ` · 考点卡 ${esc(q.card)}` : ''}${q.ex ? `　${q.ex}` : ''}</div></div>`).join('')}
+        ${cards.length ? `<h2>对应考点卡</h2>${cards.map(x => `<div class="pc"><h3><span class="pid">${esc(x.k.no)}</span> ${esc(x.k.title)}</h3><div class="md">${x.k.html}</div></div>`).join('')}` : ''}</div>`);
+      setTimeout(() => { try { print(); } catch (_) { toast('这个浏览器打印不了 (・_・;) 换 Safari 或 Chrome 试试。'); } }, 80);
+    };
+  }
+  addEventListener('afterprint', () => $('#printSheet')?.remove());
+  /* 换题过渡（q13 ⑥）：旧题向左滑走，新题从右边进来、选项依次落下；上一题方向相反。题号行照旧贴在栏目条下面（q12）。
+     滑走用 setTimeout 等，不等动画的 finished（页面在后台时动画帧会暂停） */
+  function swapOut(dir, fn) {
+    const card = $('#qcard');
+    if (calm || !card || !card.animate) { fn(); return; }
+    if (S.swapping) return; // 滑走的这一下里又点了一次，不重复换
+    S.swapping = true;
+    const v0 = visit, s0 = S;
+    card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translateX(${dir > 0 ? -40 : 40}px)` }], { duration: 160, easing: IN, fill: 'forwards' });
+    setTimeout(() => { s0.swapping = false; if (visit !== v0 || S !== s0 || !$('#quiz')) return; fn(); }, 150);
+  }
+  function prevQuestion() {
+    if (S.cur <= 0) return;
+    hideVerdict();
+    swapOut(-1, () => { if (S.cur <= 0) return; S.cur--; S.qdir = -1; paintQuestion(); toQuiz(); });
   }
   function nextQuestion() {
+    if (S.round && !S.round.redo && S.round.res[S.list[S.cur]] == null) S.round.skip.add(S.list[S.cur]); // 没答就往后走，算跳过
     hideVerdict();
     if (!$('#bar') || !$('#quiz')) return; // 已经离开科目页
-    if (S.round) {
-      if (S.cur + 1 >= S.list.length) { S.round.done = true; renderQuiz($('#panel')); }
-      else { S.cur++; paintQuestion(); }
-      const top = $('#bar').offsetTop; if (scrollY > top) scrollTo({ top });
-      return;
-    }
-    const f = S.p.f;
-    if (f.mode === 'fresh' || f.mode === 'wrong' || f.mode === 'due') {
-      // 这几个模式下做过 / 做对 / 复习过的题会离开列表，重算后停在原位置
-      const curId = S.list[S.cur]; const keep = S.cur;
-      buildList();
-      const still = S.list.indexOf(curId);
-      S.cur = still >= 0 ? still + 1 : keep;
-      if (S.cur >= S.list.length) S.cur = 0;
-    } else S.cur = (S.cur + 1) % Math.max(1, S.list.length);
-    paintQuestion();
-    const top = $('#bar').offsetTop; if (scrollY > top) scrollTo({ top });
+    if (S.round && S.cur + 1 >= S.list.length) { S.round.done = true; renderQuiz($('#panel')); toQuiz(); return; }
+    swapOut(1, () => {
+      if (S.round) {
+        if (S.cur + 1 >= S.list.length) { S.round.done = true; renderQuiz($('#panel')); }
+        else { S.cur++; S.qdir = 1; paintQuestion(); }
+        toQuiz();
+        return;
+      }
+      const f = S.p.f;
+      if (f.mode === 'fresh' || f.mode === 'wrong' || f.mode === 'due') { // 顽固错题答对了也留在列表里，照常往下走
+        // 这几个模式下做过 / 做对 / 复习过的题会离开列表，重算后停在原位置
+        const curId = S.list[S.cur]; const keep = S.cur;
+        buildList();
+        const still = S.list.indexOf(curId);
+        S.cur = still >= 0 ? still + 1 : keep;
+        if (S.cur >= S.list.length) S.cur = 0;
+      } else S.cur = (S.cur + 1) % Math.max(1, S.list.length);
+      S.qdir = 1;
+      paintQuestion();
+      toQuiz();
+    });
   }
+  // 其余空状态的插画（q11）：跟错题本那张同一套几何块，描边跟着亮暗模式走
+  const ART_BG = '<circle cx="40" cy="38" r="22" fill="#FFD43B"/><rect x="148" y="94" width="36" height="36" rx="10" fill="#4DABF7" transform="rotate(18 166 112)"/><circle cx="172" cy="30" r="9" fill="#FF6B6B" stroke="#1E1E24" stroke-width="3.5"/>';
+  const ART = {
+    search: `<svg class="art" viewBox="0 0 200 150" aria-hidden="true">${ART_BG}<path d="M120 98l26 26" stroke="#1E1E24" stroke-width="13" stroke-linecap="round"/><circle class="shadow" cx="96" cy="72" r="38"/><circle class="paper" cx="92" cy="66" r="38" stroke-width="5"/><path d="M80 56a12 12 0 1 1 17 11c-4 2-5 4.5-5 9" fill="none" stroke="#FF6B6B" stroke-width="7" stroke-linecap="round"/><circle cx="92" cy="88" r="4.5" fill="#FF6B6B"/></svg>`,
+    cal: `<svg class="art" viewBox="0 0 200 150" aria-hidden="true">${ART_BG}<rect class="shadow" x="58" y="30" width="88" height="104" rx="14"/><rect class="paper" x="54" y="24" width="88" height="104" rx="14" stroke-width="4"/><path d="M56 52V38a12 12 0 0 1 12-12h60a12 12 0 0 1 12 12v14z" fill="#FF6B6B"/><path d="M78 16v18M118 16v18" stroke="#1E1E24" stroke-width="6" stroke-linecap="round"/><path class="lines" d="M70 70h14M92 70h14M114 70h14M70 88h14M92 88h14" stroke-width="7" stroke-linecap="round"/><circle cx="126" cy="106" r="22" fill="#38D9A9" stroke="#1E1E24" stroke-width="4"/><path d="M115 106l8 8 14-15" fill="none" stroke="#0B3D2E" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    trophy: `<svg class="art" viewBox="0 0 200 150" aria-hidden="true">${ART_BG}<path d="M72 40H56a14 14 0 0 0 16 24M128 40h16a14 14 0 0 1-16 24" fill="none" stroke="#1E1E24" stroke-width="5"/><path d="M70 28h60v30a30 30 0 0 1-60 0z" fill="#FFD43B" stroke="#1E1E24" stroke-width="5" stroke-linejoin="round"/><path d="M100 38l4 8 9 1.3-6.5 6.3 1.5 9-8-4.2-8 4.2 1.5-9-6.5-6.3 9-1.3z" fill="#fff"/><path d="M92 88h16v16H92z" fill="#1E1E24"/><rect x="74" y="104" width="52" height="16" rx="6" fill="#9775FA" stroke="#1E1E24" stroke-width="4"/></svg>`,
+    deck: `<svg class="art" viewBox="0 0 200 150" aria-hidden="true">${ART_BG}<rect x="58" y="34" width="70" height="92" rx="12" fill="#4DABF7" stroke="#1E1E24" stroke-width="4" transform="rotate(-14 93 80)"/><rect x="68" y="30" width="70" height="92" rx="12" fill="#FF6B6B" stroke="#1E1E24" stroke-width="4" transform="rotate(-2 103 76)"/><rect class="paper" x="78" y="28" width="70" height="92" rx="12" stroke-width="4" transform="rotate(10 113 74)"/><path class="lines" d="M96 56h34M94 70h28M92 84h32" stroke-width="6" stroke-linecap="round" transform="rotate(10 113 74)"/><path d="M152 46l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#FFD43B" stroke="#1E1E24" stroke-width="2.5" stroke-linejoin="round"/></svg>`,
+    star: `<svg class="art" viewBox="0 0 200 150" aria-hidden="true">${ART_BG}<path class="shadow" d="M104 22l17 34 37 5-27 26 7 37-34-18-34 18 7-37-27-26 37-5z"/><path class="paper" d="M100 16l17 34 37 5-27 26 7 37-34-18-34 18 7-37-27-26 37-5z" stroke-width="5" stroke-linejoin="round"/><circle cx="100" cy="72" r="13" fill="#FFD43B" stroke="#1E1E24" stroke-width="4"/></svg>`,
+  };
+  // 错题本空的插画（q10）：本子 + 绿勾，配色跟着亮暗模式走
+  const EMPTY_ART = `<svg class="art" viewBox="0 0 200 150" aria-hidden="true"><circle cx="40" cy="38" r="22" fill="#FFD43B"/><rect x="146" y="92" width="38" height="38" rx="11" fill="#4DABF7" transform="rotate(18 165 111)"/><circle cx="170" cy="30" r="9" fill="#FF6B6B" stroke="#1E1E24" stroke-width="3.5"/><rect class="shadow" x="56" y="28" width="92" height="110" rx="14"/><rect class="paper" x="52" y="22" width="92" height="110" rx="14" stroke-width="4"/><rect x="66" y="24" width="10" height="106" fill="#FFE8E8"/><path class="lines" d="M84 52h44M84 66h36M84 80h40" stroke-width="6" stroke-linecap="round"/><circle cx="126" cy="106" r="22" fill="#38D9A9" stroke="#1E1E24" stroke-width="4"/><path d="M115 106l8 8 14-15" fill="none" stroke="#0B3D2E" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   function emptyQuiz() {
     const f = S.p.f;
-    if (f.mode === 'wrong') return `<div class="empty"><big>🎉</big>错题本空空的！<br>${f.ch || f.src ? '这个范围里没有错题。' : '要么全对，要么还没开始刷。'}</div>`;
-    if (f.mode === 'due') { const n = Object.keys(S.p.due).length; return `<div class="empty"><big>📅</big>今天该复习的题都过完了！<br>${n ? `还有 ${n} 道排在后面几天，到时候会出现在这里。` : '以后做错的题，第二天会出现在这里。'}</div>`; }
-    if (f.mode === 'fresh') return `<div class="empty"><big>🏆</big>这个范围的题都做过一遍了！<br>去错题本把错的再过一遍吧。</div>`;
-    return `<div class="empty"><big>🫥</big>这个范围没有题，换个筛选试试 (・_・;)</div>`;
+    if (f.mode === 'wrong') return `<div class="empty">${EMPTY_ART}<b class="h">错题本是空的</b>${f.ch || f.src ? '这个范围里没有错题。' : '答错的题会自动收进来，隔天再出一遍。'}<br><button class="btn btn-y" type="button" id="emptyGo">去刷没做过的</button></div>`;
+    if (f.mode === 'due') { const n = Object.keys(S.p.due).length; return `<div class="empty">${ART.cal}<b class="h">今天该复习的题都过完了！</b>${n ? `还有 ${n} 道排在后面几天，到时候会出现在这里。` : '以后做错的题，第二天会出现在这里。'}</div>`; }
+    if (f.mode === 'fresh') return `<div class="empty">${ART.trophy}<b class="h">这个范围的题都做过一遍了！</b>去错题本把错的再过一遍吧。</div>`;
+    if (f.mode === 'hard') return `<div class="empty">${ART.trophy}<b class="h">没有顽固错题</b>${f.ch || f.src ? '这个范围里' : ''}没有错过两次以上的题，继续保持。</div>`;
+    return `<div class="empty">${ART.search}<b class="h">这个范围没有题</b>换个筛选试试 (・_・;)</div>`;
   }
   const STATUS = { ok: ['b-ok', '有依据'], q: ['b-q', '未核实'], warn: ['b-warn', '看条件'], stop: ['b-stop', '不计分'] };
+  const CK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="ck" pathLength="1" d="M5 12.5l4.5 4.5L19 7.5"/><path class="cx" pathLength="1" d="M7 7l10 10M17 7L7 17"/></svg>';
   function paintQuestion(justAnswered) {
     const box = $('#quiz'); if (!box) return;
+    const dir = S.qdir || 0; S.qdir = 0;
     const nav = $('#qnav');
-    if (!S.list.length) { box.innerHTML = emptyQuiz(); nav.hidden = true; return; }
+    if (!S.list.length) {
+      box.innerHTML = emptyQuiz(); nav.hidden = true; paintRange();
+      $('#emptyGo')?.addEventListener('click', () => $('[data-mode="fresh"]')?.click());
+      return;
+    }
     nav.hidden = false;
     if (S.cur >= S.list.length) S.cur = 0;
     const q = S.qMap[S.list[S.cur]];
-    S.p.last = q.id; save();
+    const RD = S.round?.redo ? S.round : null; // 再做一遍（q26）：看这一遍的作答，位置也记在这一遍里
+    if (RD) RD.cur = S.cur; else S.p.last = q.id;
+    save();
     // 错题本里显示“上次答对”的题（模拟卷做错收进来的），直接按没做过显示，能马上重答（r16）
     // 今日复习里的题也按没做过显示（r20）
-    const a0 = S.p.a[q.id], a = S.round ? (S.round.res[q.id] != null ? a0 : null) : ((S.p.f.mode === 'wrong' && a0 && a0[1]) || S.p.f.mode === 'due') && !justAnswered ? null : a0;
-    const done = !!a || q.st === 'stop', b = STATUS[q.st];
-    let h = `<div class="qhead"><span class="qid num">${esc(q.id)}</span><span class="src">${esc(q.src)}</span><span class="badge ${b[0]}">${b[1]}</span>
+    const a0 = S.p.a[q.id], a = RD ? (RD.a[q.id] || null) : S.round ? (S.round.res[q.id] != null ? a0 : null) : ((S.p.f.mode === 'wrong' && a0 && a0[1]) || S.p.f.mode === 'due') && !justAnswered ? null : a0;
+    const done = !!a || q.st === 'stop', b = STATUS[q.st], miss = S.p.miss[q.id] || 0;
+    if (S.strikeQ !== q.id) { S.strikeQ = q.id; S.strike = new Set(); }
+    let h = `<div class="qcard" id="qcard" data-q="${esc(q.id)}"><div class="qhead"><span class="qid num">${esc(q.id)}</span><span class="src">${esc(q.src)}</span><span class="badge ${b[0]}">${b[1]}</span>${miss >= 2 ? `<span class="badge b-miss">错过 ${miss} 次</span>` : ''}
       <button class="pos num" type="button" id="posBtn" aria-label="打开题号列表">${S.cur + 1} / ${S.list.length} ${icon('grid', 'style="width:16px;height:16px"')}</button></div>
-      <div class="qprog"><i style="width:${(S.cur + 1) / S.list.length * 100}%"></i></div>
+      ${S.round && !RD ? '' : `<div class="qprog"><i style="width:${(S.cur + 1) / S.list.length * 100}%"></i></div>`}
       <p class="stem">${q.stem}</p><div class="opts">`;
     q.opts.forEach((o, i) => {
       let c = '';
       if (a && q.st !== 'stop') c = i === q.ans ? 'right' : i === a[0] ? 'wrong' : 'dim';
       const lack = !o;
-      h += `<button class="opt ${c}${lack ? ' lack' : ''}" type="button" data-i="${i}" ${done || lack ? 'disabled' : ''}><span class="k">${L5[i]}</span><span class="tx">${lack ? '（原题缺这个选项）' : o}</span></button>`;
+      h += `<button class="opt qo ${c}${lack ? ' lack' : ''}${!done && S.strike.has(i) ? ' x' : ''}" type="button" data-i="${i}" ${done || lack ? 'disabled' : ''}><span class="ink"></span><span class="k"><b>${L5[i]}</b>${CK_SVG}</span><span class="tx">${lack ? '（原题缺这个选项）' : o}</span></button>`;
     });
     h += '</div>';
     if (q.st === 'stop') {
       h += `<div class="stop"><b>这道题本身有问题，不计分。</b>${q.orig ? `资料原答 ${esc(q.orig)}，仅供参考。` : ''}${q.note ? ' ' + q.note : ''}${q.ex ? `<br>可以学的：${q.ex}` : ''}${q.card ? `<br><button class="link" type="button" data-card="${esc(q.card)}">去看考点卡 ${esc(q.card)}</button>` : ''}</div>`;
     } else if (a && !justAnswered) {
-      h += `<div class="done-note"><span>${a[1] ? '上次答对了 ✓' : `上次选了 ${L5[a[0]]}，正确答案 ${L5[q.ans]}`}</span><button class="btn btn-ghost sm" type="button" id="redo">${icon('redo', 'style="width:16px;height:16px"')}重做</button></div>`;
+      h += `<div class="done-note"><span>${RD ? (a[1] ? '这一遍答对了 ✓' : `这一遍选了 ${L5[a[0]]}，正确答案 ${L5[q.ans]}`) : a[1] ? '上次答对了 ✓' : `上次选了 ${L5[a[0]]}，正确答案 ${L5[q.ans]}`}</span><button class="btn btn-ghost sm" type="button" id="redo">${icon('redo', 'style="width:16px;height:16px"')}重做</button></div>`;
       h += explainHTML(q, a[1], true);
     }
-    h += `<div class="qfoot"><button class="link" type="button" id="copyQ">📋 题目有问题？复制给${AUTHOR}</button></div>`;
+    h += `<div class="qfoot"><span class="kbd-hint">键盘：1–5 选答案，空格下一题，右键划掉选项</span><button class="link" type="button" id="copyQ">📋 题目有问题？复制给${AUTHOR}</button></div></div>`;
     box.innerHTML = h;
+    if (S.round) paintCells(!!dir); else paintRange();
+    paintRedoTop();
+    negHL($('.stem', box));
     $('#copyQ').onclick = () => copyQuestion(q);
     $('#nextQ').textContent = S.round && S.cur + 1 >= S.list.length ? '看成绩 🏁' : a || q.st === 'stop' ? '下一题' : '跳过这题';
     $('#prevQ').disabled = S.cur === 0;
-    $$('.opt:not([disabled])', box).forEach(o => o.onclick = () => answer(q, +o.dataset.i));
-    $('#redo')?.addEventListener('click', () => { delete S.p.a[q.id]; save(); paintQuestion(); paintStats(false); });
+    $$('.opt:not([disabled])', box).forEach(o => {
+      o.onclick = e => {
+        if (o.dataset.held) { delete o.dataset.held; return; } // 刚长按划掉，不算点选
+        if (o.classList.contains('x')) { strikeOpt(o); return; } // 点划掉的选项是取消划掉
+        answer(q, +o.dataset.i, e.detail ? { x: e.clientX, y: e.clientY } : null); // 键盘选的（detail 为 0）从选项中间漫开
+      };
+      bindStrike(o);
+    });
+    $('#redo')?.addEventListener('click', () => {
+      if (RD) { delete RD.a[q.id]; delete RD.res[q.id]; save(); paintQuestion(); return; } // 再做一遍里只清这一遍的作答
+      delete S.p.a[q.id]; save(); paintQuestion(); paintStats(false);
+    });
     $('#posBtn').onclick = openGrid;
     box.querySelectorAll('[data-card]').forEach(x => x.onclick = () => goCard(x.dataset.card));
+    bindPeek(box);
+    if (dir && !calm) {
+      const dx = dir > 0 ? 34 : -34;
+      anim($('.qhead', box), [{ opacity: 0, transform: `translateX(${dx * .6}px)` }, { opacity: 1, transform: 'none' }], { duration: SOFT.d, easing: SOFT.e });
+      anim($('.stem', box), [{ opacity: 0, transform: `translateX(${dx}px)` }, { opacity: 1, transform: 'none' }], { delay: 30, fill: 'backwards' });
+      $$('.opt', box).forEach((o, k) => anim(o, [{ opacity: 0, transform: 'translateY(14px) scale(.98)' }, { opacity: 1, transform: 'none' }], { delay: 90 + k * 40, fill: 'backwards' }));
+    }
+  }
+  /* 作答编排（q13 ②）：不重画整道题，在原来的选项上改。颜色从点的位置漫开，字母格画出 ✓/✕，其余选项依次变淡；
+     答错时错项先抖，正确项再亮起、外圈一道光 */
+  function markAnswer(q, i, pt) {
+    const card = $('#qcard');
+    if (!card || card.dataset.q !== q.id || !card.querySelector('.opt.qo')) { paintQuestion(true); return null; }
+    const opts = $$('.opt', card), el = opts[i], cor = opts[q.ans], ok = i === q.ans;
+    const origin = (o, p) => { const rc = o.getBoundingClientRect(); o.style.setProperty('--ix', (p ? p.x - rc.left : rc.width / 2) + 'px'); o.style.setProperty('--iy', (p ? p.y - rc.top : rc.height / 2) + 'px'); if (o === el && p) o._pt = [p.x - rc.left, p.y - rc.top]; };
+    opts.forEach(o => { o.getAnimations?.().forEach(a => a.finish()); o.disabled = true; o.classList.remove('x', 'kbd'); });
+    origin(el, pt);
+    el.classList.add(ok ? 'right' : 'wrong');
+    let n = 0; opts.forEach(o => { if (o !== el && o !== cor) { o.style.setProperty('--n', n++); o.classList.add('dim'); } });
+    if (ok) anim(el, [{ transform: 'scale(.97)' }, { transform: 'scale(1.015)', offset: .4 }, { transform: 'none' }], { duration: 420, easing: OUT });
+    else {
+      anim(el, [{ transform: 'none' }, { transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(4px)' }, { transform: 'none' }], { duration: 400, easing: 'ease-in-out' });
+      const show = () => { if (!cor || !cor.isConnected) return; origin(cor); cor.classList.add('right', 'reveal'); anim(cor, [{ transform: 'scale(1)' }, { transform: 'scale(1.03)', offset: .35 }, { transform: 'none' }], { duration: POP.d, easing: OUT }); };
+      calm ? show() : setTimeout(show, 150);
+    }
+    $('#nextQ').textContent = S.round && S.cur + 1 >= S.list.length ? '看成绩 🏁' : '下一题';
+    return el;
+  }
+  /* 划掉选项（q11）：手机长按、电脑右键，做排除法；再点一下划掉的选项就恢复。只在这道题上有效，换题清空 */
+  function strikeOpt(o) {
+    const i = +o.dataset.i, on = !S.strike.has(i);
+    on ? S.strike.add(i) : S.strike.delete(i);
+    o.classList.toggle('x', on);
+    if (on && !calm && o.animate) o.animate([{ transform: 'scale(.97)' }, { transform: 'none' }], { duration: 200 });
+  }
+  function bindStrike(o) {
+    let t = null, x0 = 0, y0 = 0;
+    const cancel = () => { clearTimeout(t); t = null; };
+    o.addEventListener('contextmenu', e => { e.preventDefault(); if (t === 'fired') { t = null; return; } cancel(); strikeOpt(o); });
+    o.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse') return;
+      x0 = e.clientX; y0 = e.clientY; cancel(); delete o.dataset.held;
+      t = setTimeout(() => { t = 'fired'; o.dataset.held = '1'; strikeOpt(o); navigator.vibrate?.(12); }, 480);
+    });
+    o.addEventListener('pointermove', e => { if (typeof t === 'number' && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) cancel(); });
+    o.addEventListener('pointerup', () => { if (typeof t === 'number') cancel(); });
+    o.addEventListener('pointercancel', cancel);
+  }
+  // 题干里反着问的词标红（q11）：“不是”“错误的是”“除外”这类，最容易看漏
+  const NEG = /(不是|不属于|不包括|不正确|不符合|不恰当|不合理|不能|不会|不应|不宜|不需要|不必|不对|不见于|不出现|不引起|不伴有|不参与|不含|不存在|不影响|不常见|错误|除外|例外|无关)/;
+  function negHL(el) {
+    if (!el) return;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = [];
+    while (w.nextNode()) nodes.push(w.currentNode);
+    for (const n of nodes) {
+      const parts = n.data.split(NEG); if (parts.length < 2) continue;
+      const frag = document.createDocumentFragment();
+      parts.forEach((t, i) => { if (!t) return; if (i % 2) { const m = document.createElement('em'); m.className = 'neg'; m.textContent = t; frag.append(m); } else frag.append(t); });
+      n.replaceWith(frag);
+    }
+  }
+  /* 原地看考点卡（q11）：对错条和解析里的“看考点卡”就地展开卡片内容，不跳走；要看整章再点“到考点卡里看” */
+  function cardByNo(no) { for (const c of S.d.chapters) { const k = c.cards.find(x => x.no === no); if (k) return { c, k }; } return null; }
+  function bindPeek(root) {
+    root.querySelectorAll('[data-peek]').forEach(b => b.onclick = () => {
+      stopAuto();
+      const host = b.closest('.src'), next = host.nextElementSibling;
+      if (next?.classList.contains('peek')) { next.remove(); b.textContent = `看考点卡 ${b.dataset.peek} ↓`; return; }
+      const x = cardByNo(b.dataset.peek); if (!x) { goCard(b.dataset.peek); return; }
+      host.insertAdjacentHTML('afterend', `<div class="peek"><h4><span class="no num">${esc(x.k.no)}</span>${esc(x.k.title)}${starsHTML(x.k.stars)}</h4><div class="md">${x.k.html}</div><button class="link" type="button" data-card="${esc(x.k.no)}">到考点卡里看整章 →</button></div>`);
+      b.textContent = `收起考点卡 ${b.dataset.peek} ↑`;
+      const pk = host.nextElementSibling;
+      pk.querySelector('[data-card]').onclick = () => goCard(x.k.no);
+      if (!calm && pk.animate) pk.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+    });
   }
   // 复制题目信息，同学发给整理的人，题号、题干、答案一次带全（r16）
   async function copyQuestion(q) {
@@ -1232,66 +2097,116 @@
     if (q.st === 'warn') notes.push(q.note || '这道题要看条件，答案仅供参考。');
     else if (q.note) notes.push(q.note);
     const body = `${key}${q.ex ? `<p>${q.ex}</p>` : ''}${notes.map(n => `<div class="warn">${n}</div>`).join('')}
-      <div class="src">${q.card ? `<button type="button" data-card="${esc(q.card)}">看考点卡 ${esc(q.card)} →</button>` : ''}${!ok ? '<span>已收进错题本 📕</span>' : ''}</div>`;
+      <div class="src">${q.card ? `<button type="button" data-peek="${esc(q.card)}">看考点卡 ${esc(q.card)} ↓</button>` : ''}${!ok && !S.round?.redo ? '<span>已收进错题本 📕</span>' : ''}</div>`;
     return inline ? `<div class="hint" style="margin-top:12px">${body}</div>` : body;
   }
 
   const STREAK = { 3: ['手感来了 🔥', '连着答对 3 题，保持这个节奏。'], 5: ['状态正好 ✨', '连对 5 题！这一章快拿下了。'], 10: ['稳稳的 😎', '连对 10 题，可以去试试模拟卷了。'], 20: ['停不下来 🚀', '连对 20 题，今天的你很能打。'], 30: ['传说级连对 👑', '连对 30 题！截图发给同学炫耀一下。'], 50: ['你是怎么做到的 (⊙o⊙)', `连对 50 题，${AUTHOR}也服了。`] };
   const QUART = { 25: ['刷完四分之一 🎯', '继续，后面的题会越来越眼熟。'], 50: ['过半了！🎉', '一半的题都见过了，错题本记得翻。'], 75: ['还剩四分之一 🏃', '冲刺阶段，把错题再刷一遍。'], 100: ['全部刷完！🏆', '每道题都做过一遍了，去做模拟卷检验一下。'] };
-  function answer(q, i) {
+  // 里程碑分级（q13 ⑤）：连对 3、5 和进度过 1/4、3/4 是对错卡里的黄条；连对 10/20/30/50、进度过半和刷完、今日复习做完才弹庆祝卡
+  const STREAK_BAN = { 3: ['🔥 手感来了', '连对 3 题'], 5: ['✨ 状态正好', '连对 5 题'] };
+  const QUART_BAN = { 25: ['🎯 这科刷过 1/4 了', '后面的题会越来越眼熟'], 75: ['🏃 只剩 1/4', '冲刺阶段，把错题再刷一遍'] };
+  function answer(q, i, pt) {
     const ok = i === q.ans;
-    const before = stats();
+    const RD = S.round?.redo ? S.round : null; // 再做一遍（q26）：只记在这一遍里，下面那些记录都不碰；连对也单算
+    const before = RD ? { ...stats(), streak: RD.streak || 0 } : stats();
     const v0 = visit, later = (fn, ms) => setTimeout(() => { if (visit === v0 && $('#quiz')) fn(); }, ms);
-    const wasWrong = S.p.wrong.includes(q.id), wasDue = isDue(S.p, q.id);
-    S.p.a[q.id] = [i, ok ? 1 : 0];
-    if (ok) schedRight(S.p, q.id); else schedWrong(S.p, q.id);
-    logDay(S.p, 'n'); if (ok) logDay(S.p, 'r'); if (ok && wasDue) logDay(S.p, 'rv');
+    const wasWrong = !RD && S.p.wrong.includes(q.id), wasDue = !RD && isDue(S.p, q.id);
     if (S.round) S.round.res[q.id] = ok ? 1 : 0;
-    S.p.h.push(ok ? 1 : 0); if (S.p.h.length > 400) S.p.h = S.p.h.slice(-400);
-    S.p.streak = ok ? before.streak + 1 : 0;
-    if (ok) S.p.wrong = S.p.wrong.filter(x => x !== q.id); else if (!wasWrong) S.p.wrong.push(q.id);
-    const s = stats();
-    const newBest = s.streak > (S.p.best || 0);
+    if (RD) {
+      RD.a[q.id] = [i, ok ? 1 : 0];
+      RD.streak = ok ? before.streak + 1 : 0;
+    } else {
+      S.p.a[q.id] = [i, ok ? 1 : 0];
+      if (ok) schedRight(S.p, q.id); else schedWrong(S.p, q.id);
+      logDay(S.p, 'n'); if (ok) logDay(S.p, 'r'); if (ok && wasDue) logDay(S.p, 'rv');
+      S.p.h.push(ok ? 1 : 0); if (S.p.h.length > 400) S.p.h = S.p.h.slice(-400);
+      S.p.streak = ok ? before.streak + 1 : 0;
+      if (!ok) S.p.miss[q.id] = (S.p.miss[q.id] || 0) + 1;
+      if (ok) S.p.wrong = S.p.wrong.filter(x => x !== q.id); else if (!wasWrong) S.p.wrong.push(q.id);
+    }
+    const s = RD ? { ...stats(), streak: RD.streak } : stats();
+    const newBest = !RD && s.streak > (S.p.best || 0);
     if (newBest) S.p.best = s.streak;
     save();
-    paintQuestion(true);
+    const optEl = markAnswer(q, i, pt);
+    if (ok) sfx.right(s.streak); else sfx.wrong();
+    paintCells(true);
     const nDue = dueIds(S.p, S.qMap).length, nd = $('#nDue'); if (nd) nd.textContent = nDue;
-    if (wasDue && !nDue && S.p.f.mode === 'due' && !S.round) later(() => showCheer('📅', '今日复习完成！', '以前错过的题今天又过了一遍，明天见。', 'var(--b)', 'var(--y)', true, '收工 / 接着刷'), 900);
-    if (!ok) $(`#quiz .opt[data-i="${i}"]`)?.classList.add('shake');
-    paintStats(ok);
-    // 对错条
+    paintStats(ok && !RD);
+    paintRedoTop();
+    // 里程碑：小的进对错卡，大的弹庆祝卡
+    const b4 = before.done / before.total * 100, af = s.done / s.total * 100;
+    const quarts = [25, 50, 75, 100].filter(m => b4 < m && af >= m);
+    let banner = ok && STREAK_BAN[s.streak] || null, big = null;
+    for (const m of quarts) { if (QUART_BAN[m]) banner = banner || QUART_BAN[m]; else big = () => showCheer(`${m}<small>%</small>`, QUART[m][0], QUART[m][1], 'var(--m)', 'var(--p)', true); }
+    if (ok && STREAK[s.streak] && s.streak >= 10) big = big || (() => showCheer(`${s.streak}<small>连对</small>`, STREAK[s.streak][0], STREAK[s.streak][1], 'var(--y)', 'var(--c)', true));
+    if (wasDue && !nDue && S.p.f.mode === 'due' && !S.round) big = () => showCheer('📅', '今日复习完成！', '以前错过的题今天又过了一遍，明天见。', 'var(--b)', 'var(--y)', true, '收工 / 接着刷');
+    // 对错卡
     const lucky = ok && Math.random() < 1 / 40;
     const hr = new Date().getHours(), owl = ok && !lucky && hr >= 3 && hr < 6 && Math.random() < 1 / 3;
     const head = lucky ? ['幸运题！🍀', '★'] : owl ? ['夜猫子加成 🦉', null] : ok ? [pick(['答对了！', '漂亮！✨', '稳！😎', '就是这个！👍', '对啦！(๑•̀ㅂ•́)و', '好耶！🎉']), null] : [`正确答案是 ${L5[q.ans]}`, null];
-    $('#verdictIn').innerHTML = `<div class="head"><i>${head[1] ? `<b>${head[1]}</b>` : icon(ok ? 'check' : 'x')}</i>${head[0]}</div>
+    const ico = head[1] ? `<b>${head[1]}</b>` : `<svg viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="${ok ? 'M5 12.5l4.5 4.5L19 7.5' : 'M7 7l10 10M17 7L7 17'}"/></svg>`;
+    placeVerdict();
+    $('#verdictIn').innerHTML = `<div class="head"><i>${ico}</i><span class="ht">${head[0]}</span></div>
+      ${banner ? `<div class="v-banner">${banner[0]} <small>${banner[1]}</small></div>` : ''}
       ${lucky ? '<p>这题被你抽中了隐藏的好运 🍀 下一题也会对的。</p>' : ''}${explainHTML(q, ok, false)}
-      ${ok && wasWrong ? '<div class="warn" style="color:var(--ok)">这题拿下了 💪 已经移出错题本。</div>' : ''}
-      ${ok && wasDue ? `<div class="warn" style="color:var(--ok)">${S.p.due[q.id] ? `复习过关 📅 ${GAPS[S.p.due[q.id][0]]} 天后再考你一次。` : '这题隔天复习全过了，毕业 🎓'}</div>` : !ok ? '<div class="warn">明天它会出现在“今日复习”里 📅</div>' : ''}
-      <button class="btn ${lucky ? 'btn-y' : ok ? 'btn-ok' : 'btn-c'}" type="button" id="goNext" style="width:100%;margin-top:14px">继续</button>`;
+      ${ok && wasWrong ? '<div class="warn vgood" style="color:var(--ok)">这题拿下了 💪 已经移出错题本。</div>' : ''}
+      ${ok && wasDue ? `<div class="warn vgood" style="color:var(--ok)">${S.p.due[q.id] ? `复习过关 📅 ${GAPS[S.p.due[q.id][0]]} 天后再考你一次。` : '这题隔天复习全过了，毕业 🎓'}</div>` : !ok && !RD ? '<div class="warn">明天它会出现在“今日复习”里 📅</div>' : ''}
+      <div class="v-acts">${ok && !RD ? '<button class="btn btn-ghost guess" type="button" id="guessBtn">🤞 其实是蒙的</button>' : ''}<button class="btn ${lucky ? 'btn-y' : ok ? 'btn-ok' : 'btn-c'}" type="button" id="goNext">${S.round && S.cur + 1 >= S.list.length ? '看成绩 🏁' : '继续'}</button></div>`;
+    $('#verdictIn').scrollTop = 0;
     $$('#verdictIn [data-card]').forEach(x => x.onclick = () => goCard(x.dataset.card));
-    const v = $('#verdict'); v.className = 'verdict ' + (lucky ? 'lucky' : ok ? 'ok' : 'no');
-    document.body.classList.add('has-verdict');
-    requestAnimationFrame(() => v.classList.add('on'));
-    $('#goNext').onclick = nextQuestion;
-    later(() => $('#goNext')?.focus({ preventScroll: true }), 300);
-    const qtop = $('#quiz').getBoundingClientRect().top + scrollY - $('#bar').offsetHeight - 6;
-    if (scrollY < qtop - 40 || scrollY > qtop + 80) scrollTo({ top: qtop, behavior: calm ? 'auto' : 'smooth' });
-    if (ok) {
-      const r = $('#verdict .head i').getBoundingClientRect();
-      later(() => confetti(r.left + 17, innerHeight - (v.offsetHeight || 220) + 30, lucky ? 40 : 16, lucky ? 360 : 220, lucky ? GOLD : COLS), 200);
-      const m = STREAK[s.streak];
-      if (m) later(() => showCheer(`${s.streak}<small>连对</small>`, m[0], m[1], 'var(--y)', 'var(--c)', true), 650);
-      else if (newBest && s.streak >= 5 && s.streak > before.streak) later(() => toast(`新纪录！连对 ${s.streak} 题 🔥`, { y: true }), 500);
+    bindPeek($('#verdictIn'));
+    // 蒙对的（q11）：照样算答对，但收回错题本，明天再出
+    $('#guessBtn')?.addEventListener('click', e => {
+      stopAuto();
+      if (!S.p.wrong.includes(q.id)) S.p.wrong.push(q.id);
+      schedWrong(S.p, q.id); save(); paintStats(false);
+      const b = e.currentTarget; b.disabled = true; b.textContent = '📕 明天再考';
+      $$('#verdictIn .vgood').forEach(x => x.remove());
+      toast('好，这题明天再考你一次 📅', { bottom: true, ms: 2200 });
+    });
+    const v = VERD; v.className = 'verdict ' + (lucky ? 'lucky' : ok ? 'ok' : 'no');
+    // 答对自动下一题（q11，开关在筛选里）：中途点了蒙的、看考点卡，或者弹了庆祝卡，就不跳
+    stopAuto();
+    if (ok && prefs.auto && !lucky && !big) {
+      v.classList.add('auto');
+      S.autoT = setTimeout(() => { S.autoT = null; v.classList.remove('auto'); if (visit === v0 && !anyLayer() && document.body.classList.contains('has-verdict') && S.list[S.cur] === q.id) nextQuestion(); }, 1400);
     }
-    if (s.done > before.done && s.done % 100 === 0) later(() => toast(`这是你在${S.d.name}刷的第 ${s.done} 道题 💯`, { y: true, ms: 4200 }), 700);
-    const b4 = before.done / before.total * 100, af = s.done / s.total * 100;
-    for (const qq of [25, 50, 75, 100]) if (b4 < qq && af >= qq) { const m = QUART[qq]; later(() => showCheer(`${qq}<small>%</small>`, m[0], m[1], 'var(--m)', 'var(--p)', true), 900); }
+    document.body.classList.add('has-verdict');
+    $('#goNext').onclick = nextQuestion;
+    const qtop = quizTop(), far = wide() ? scrollY > qtop + 80 : scrollY < qtop - 40 || scrollY > qtop + 80;
+    if (far) scrollTo({ top: qtop, behavior: calm ? 'auto' : 'smooth' });
+    // 选项的编排先走一拍，再弹对错卡；这期间已经换题、换页就不弹
+    const showV = () => {
+      if (!document.body.classList.contains('has-verdict') || S.list[S.cur] !== q.id) return;
+      v.classList.add('on');
+      // 宽屏的对错卡在题目下面，露不全就往下滚一点（q14 ⑧）
+      // 最多滚到题干贴着栏目条，题干不滚出去
+      if (wide()) setTimeout(() => { const r = v.getBoundingClientRect(), stem = $('#qcard .stem'); if (r.bottom > innerHeight - 8 && stem) { const dy = Math.min(r.bottom - innerHeight + 16, stem.getBoundingClientRect().top - quizTopPx()); if (dy > 4) scrollBy({ top: dy, behavior: calm ? 'auto' : 'smooth' }); } }, 60);
+    };
+    if (calm) requestAnimationFrame(showV); else later(showV, far ? 300 : 170);
+    later(() => $('#goNext')?.focus({ preventScroll: true }), 420);
+    if (ok) {
+      // 几何彩纸从点的选项喷出：连对越多越多，幸运题金色
+      later(() => {
+        // 按选项现在的位置算（作答后页面可能滚过），点的位置记在 _pt 里
+        const rc = (optEl || $('#verdict .head i')).getBoundingClientRect(), off = optEl?._pt;
+        const x = rc.left + (off ? off[0] : Math.min(rc.width * .3, 60)), y = rc.top + (off ? off[1] : rc.height / 2);
+        CF.burst(x, y, lucky ? 34 : 10 + Math.min(s.streak, 10) * 2, { cols: lucky ? GOLD : COLS, speed: 520 + Math.min(s.streak, 10) * 25 });
+      }, far ? 320 : 100);
+      if (newBest && s.streak >= 5 && s.streak > before.streak && !STREAK[s.streak] && !big) later(() => toast(`新纪录！连对 ${s.streak} 题 🔥`, { y: true }), 700);
+    }
+    if (big) later(big, 750);
+    if (s.done > before.done && s.done % 100 === 0) later(() => toast(`这是你在${S.d.name}刷的第 ${s.done} 道题 💯`, { y: true, ms: 4200 }), 900);
   }
   const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-  function hideVerdict() { $('#verdict')?.classList.remove('on'); document.body.classList.remove('has-verdict'); }
+  function hideVerdict() { stopAuto(); VERD.classList.remove('on'); document.body.classList.remove('has-verdict'); }
+  function stopAuto() { if (S?.autoT) { clearTimeout(S.autoT); S.autoT = null; } VERD.classList.remove('auto'); }
+  const hardIds = () => Object.keys(S.p.miss).filter(id => S.p.miss[id] >= 2 && S.qMap[id] && S.qMap[id].st !== 'stop');
   function openGrid() {
     const btns = S.list.map((id, n) => {
-      const q = S.qMap[id], a = S.p.a[id];
+      const q = S.qMap[id], a = S.round?.redo ? S.round.a[id] : S.p.a[id];
       const c = q.st === 'stop' ? 's' : a ? (a[1] ? 'r' : 'w') : '';
       return `<button type="button" class="num ${c}${n === S.cur ? ' cur' : ''}" data-n="${n}" aria-label="第 ${n + 1} 题">${n + 1}</button>`;
     }).join('');
@@ -1308,7 +2223,7 @@
     S.round = null;
     S.p.f = { ch: '', src: '', mode: 'due', stop: false, rand: S.p.f.rand || 0 };
     setTab(2, false, true);
-    scrollTo({ top: $('#bar').offsetTop, behavior: calm ? 'auto' : 'smooth' });
+    toQuiz(true);
     flash($('#quiz'));
     toast(`今日复习：${n} 道 📅 做完一道少一道。`, { bottom: true });
   }
@@ -1345,7 +2260,7 @@
       S.round = null;
       S.p.f = { ch: b.dataset.ch, src: '', mode: '', stop: false, rand: S.p.f.rand || 0 };
       setTab(2, false, true);
-      scrollTo({ top: $('#bar').offsetTop, behavior: calm ? 'auto' : 'smooth' });
+      toQuiz(true);
       flash($('#quiz'));
       toast(`只刷第 ${b.dataset.ch} 章：${S.list.length} 道 ✏️ 换回全部章节在上面的下拉框里。`, { bottom: true, ms: 3600 });
     };
@@ -1353,12 +2268,13 @@
 
   function goQuiz(id) {
     const q = S.d.quiz.find(x => x.id === id); if (!q) return;
+    if (S.round?.redo) S.round = null; // 从考点卡跳题：先离开再做一遍，进度留在 S.p.redo
     const f = S.p.f;
-    const fits = (f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && (!f.zd || q.zd) && (!f.hz || q.hz) && !f.mode;
+    const fits =(f.stop || q.st !== 'stop') && (!f.ch || q.ch === f.ch) && (!f.src || q.src === f.src) && (!f.stt || q.st === f.stt) && (!f.zd || q.zd) && (!f.hz || q.hz) && !f.mode;
     if (!fits) S.p.f = { ch: '', src: '', mode: '', stop: q.st === 'stop' || f.stop, rand: f.rand || 0 };
     S.p.last = id; save();
     setTab(2, false);
-    scrollTo({ top: $('#bar').offsetTop });
+    toQuiz();
     flash($('#quiz'));
   }
 
@@ -1372,41 +2288,203 @@
   }
 
   /* ═════════════ 主观题（背诵） ═════════════ */
+  /* 背诵（q11 加要点打勾）：答案里第一层编号的每一条是一个要点，背完翻开对答案，写出来的就勾上。
+     全勾上算背会；只勾了一部分，明天再出现在“今天该再背”里（再背时勾选清空重来），复习全勾上就进下一轮。
+     q22：跟考点卡一样三级打分、按 CGAPS 遗忘曲线排（1、2、4、7、15 天），另有乱序抽题。 */
+  /* 三档优先级：题目带 tier A/B/C；S.p.sjt 是背诵栏和乱序抽题共用的范围（'' 全部、'A'、'AB'、'C'） */
+  const TIER = { A: 'A 必背', B: 'B 背条目', C: 'C 认得就行' };
+  const TIER_SCOPE = [['', '全部'], ['A', 'A 必背'], ['AB', 'A + B'], ['C', '只看 C']];
+  const hasTier = () => S.d.subjective.groups.some(g => g.items.some(i => i.tier));
+  const inTier = it => !hasTier() || !S.p.sjt || !it.tier || S.p.sjt.includes(it.tier);
+  const tierTag = it => it.tier ? `<span class="tier t-${it.tier}">${TIER[it.tier]}</span>` : '';
+  const tierChips = (id, items) => hasTier() ? `<div class="filters wrapf tier-f" id="${id}" role="group" aria-label="按优先级挑">${TIER_SCOPE.map(([v, l]) => `<button class="chip" type="button" data-t="${v}" aria-pressed="${(S.p.sjt || '') === v}">${l} <span class="n num">${items.filter(it => !v || !it.tier || v.includes(it.tier)).length}</span></button>`).join('')}</div>` : '';
   function renderSubj(panel) {
+    if (S.deck?.kind === 'subj') { renderSDeck(panel); return; }
     const sj = S.d.subjective, got = new Set(S.p.got);
+    const allIt = sj.groups.flatMap(g => g.items.filter(i => i.id));
     const all = sj.groups.flatMap(g => g.items.filter(i => i.id).map(i => i.id));
     const n = all.filter(id => got.has(id)).length;
+    const ids = new Set(all), due = new Set(dueKeys(S.p.sdue).filter(id => ids.has(id)));
+    if (!due.size) S.subjDue = false;
+    const only = S.subjDue;
+    const groups = sj.groups.map(g => ({ g, items: g.items.filter(it => (!only || due.has(it.id)) && (only || inTier(it))) })).filter(x => x.items.length);
     panel.innerHTML = `
+      ${due.size ? `<button class="review-cta" type="button" id="sjDue" aria-pressed="${only}"><span class="ico">📅</span><span class="t"><strong>${only ? '正在看：' : ''}今天该再背 <span class="num">${due.size}</span> 道</strong><small>${only ? '点这里回到全部题目' : '按遗忘曲线排的：背会的隔 1、2、4、7、15 天再背，模糊的明天重来'}</small></span>${icon('right')}</button>` : ''}
+      ${only ? '' : `<button class="deck-cta" type="button" id="sDeckBtn"><span class="ico">🎲</span><span class="t"><strong>乱序抽题</strong><small>一道一道抽，先背一遍再对答案，按勾的要点打分</small></span>${icon('right')}</button>`}
       <div class="subj-top"><span class="got">已背会 <span class="num" id="gotN">${n}</span> / ${all.length}</span><button class="btn btn-ghost sm" type="button" id="openAll">答案全部展开</button></div>
-      ${sj.intro ? `<details class="hint"><summary><b>这些题怎么背？</b></summary><div class="md">${sj.intro}</div></details>` : ''}
-      ${sj.groups.map(g => `<h2 class="group-title">${esc(g.title)}</h2>${g.note ? `<div class="group-note md">${g.note}</div>` : ''}
-        <div class="sq-list">${g.items.map(it => `<article class="sq${got.has(it.id) ? ' got' : ''}" data-id="${esc(it.id)}">
-          ${it.id ? `<span class="sid num">${esc(it.id)}</span>` : ''}<h3>${esc(it.title)}</h3>
+      ${only ? '' : tierChips('tierF', allIt)}
+      ${only ? '' : `<details class="hint"><summary><b>这些题怎么背？</b></summary><div class="md">${sj.intro || ''}${HOW_SUBJ}</div></details>`}
+      ${groups.map(({ g, items }) => `<h2 class="group-title">${esc(g.title)}</h2>${g.note && !only ? `<div class="group-note md">${g.note}</div>` : ''}
+        <div class="sq-list">${items.map(it => `<article class="sq${got.has(it.id) ? ' got' : ''}${due.has(it.id) ? ' due' : ''}" data-id="${esc(it.id)}">
+          ${it.id ? `<span class="sid num">${esc(it.id)}</span>` : ''}${due.has(it.id) ? '<span class="badge b-warn">今天再背</span>' : ''}<span class="mslot">${it.id && !due.has(it.id) ? memTag(S.p.sdue, S.p.got, it.id) : ''}</span>${tierTag(it)}<h3>${esc(it.title)}</h3>
           ${it.q ? `<div class="md sq-q">${it.q}</div>` : ''}
           <button class="btn btn-ghost reveal" type="button">${icon('eye')}先背一遍，再点开看答案</button>
           <div class="ans"><div class="md">${it.html}</div>
-            <div class="acts"><button class="btn btn-ghost sm" type="button" data-fold>收起答案</button>${it.id ? `<button class="btn sm ${got.has(it.id) ? 'btn-ok' : 'btn-ghost'}" type="button" data-got>${got.has(it.id) ? '✓ 背会了' : '我背会了'}</button>` : ''}</div></div>
+            <div class="acts"><button class="btn btn-ghost sm" type="button" data-fold>收起答案</button>${it.id ? `${miniRateHTML('data-sr')}<span class="pt-n" hidden></span>` : ''}</div></div>
         </article>`).join('')}</div>`).join('')}`;
+    // 给要点编号、恢复上次勾的
+    $$('.sq', panel).forEach(sq => {
+      const id = sq.dataset.id, pts = $$(':scope > .ans > .md > ol > li', sq);
+      if (!id || pts.length < 2) return;
+      const on = new Set(S.p.sp[id] || []);
+      pts.forEach((li, i) => { li.classList.add('pt'); li.dataset.pt = i; li.classList.toggle('ck', on.has(i)); li.setAttribute('role', 'checkbox'); li.setAttribute('aria-checked', on.has(i)); li.tabIndex = 0; });
+      sq.classList.add('has-pt'); paintPt(sq);
+    });
     let allOpen = false;
     $('#openAll').onclick = () => { allOpen = !allOpen; $$('.sq', panel).forEach(s => s.classList.toggle('open', allOpen)); $('#openAll').textContent = allOpen ? '答案全部收起' : '答案全部展开'; };
+    $('#sjDue')?.addEventListener('click', () => { S.subjDue = !S.subjDue; renderSubj(panel); scrollTo({ top: barTop() }); });
+    $('#sDeckBtn')?.addEventListener('click', openSDeckPick);
+    $$('#tierF .chip', panel).forEach(c => c.onclick = () => { S.p.sjt = c.dataset.t; save(); renderSubj(panel); scrollTo({ top: barTop() }); });
+    const paintSq = sq => {
+      const id = sq.dataset.id, on = S.p.got.includes(id);
+      sq.classList.toggle('got', on);
+      const due = sq.classList.contains('due') && dueAt(S.p.sdue, id) <= Date.now();
+      $('.mslot', sq).innerHTML = due ? '' : memTag(S.p.sdue, S.p.got, id);
+      $('#gotN').textContent = all.filter(x => S.p.got.includes(x)).length;
+    };
+    // 三级打分（q22）：quiet 是要点全勾上自动算的，不另弹撤销
+    const sjRate = (sq, k, btn, quiet) => {
+      const id = sq.dataset.id, before = [S.p.sdue[id]?.slice(), S.p.got.includes(id)];
+      const d = rateMem(S.p.sdue, S.p.got, id, k); if (d) logDay(S.p, 'got', d);
+      save(); paintSq(sq);
+      const nd = S.p.sdue[id], n = all.filter(x => S.p.got.includes(x)).length;
+      if (d > 0) {
+        const r = (btn || sq).getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 12, 160);
+        if (n === all.length) setTimeout(() => showCheer('🎓', '全部背会了！', `${all.length} 道主观题都过了一遍，考场上写出来就是分。`, 'var(--p)', 'var(--y)', true), 400);
+        else if (n % 10 === 0) { toast(`已经背会 ${n} 道了，记忆力满分 🧠`, { y: true }); return; }
+      }
+      const msg = k === 2 ? (nd ? `${quiet ? '要点全勾上了 ✓ ' : '背会了 ✓ '}${againText(nd, '再背一次')}` : '五轮都过了，这题背牢了 🎓') : `${againText(nd, '再背这题 📅')}`;
+      if (quiet) { toast(msg, { bottom: true, ms: 2400 }); return; }
+      toast(msg, { bottom: true, ms: 3600, action: ['撤销', () => {
+        if (before[0]) S.p.sdue[id] = before[0]; else delete S.p.sdue[id];
+        S.p.got = S.p.got.filter(x => x !== id); if (before[1]) S.p.got.push(id);
+        if (d) logDay(S.p, 'got', -d); save(); paintSq(sq);
+      }] });
+    };
+    const sjBase = {};
+    const togglePt = li => {
+      const sq = li.closest('.sq'), id = sq.dataset.id, pts = $$('.pt', sq);
+      li.classList.toggle('ck'); li.setAttribute('aria-checked', li.classList.contains('ck'));
+      const on = pts.filter(x => x.classList.contains('ck')).map(x => +x.dataset.pt);
+      S.p.sp[id] = on;
+      // 按翻开前的复习安排算（一条条勾的中途不算数）：全勾上——到期的进下一轮，没排过的不用排；勾了一部分——明天再背
+      const base = sjBase[id] === undefined ? (sjBase[id] = S.p.sdue[id] ? S.p.sdue[id].slice() : null) : sjBase[id];
+      const restore = () => { if (base) S.p.sdue[id] = base.slice(); else delete S.p.sdue[id]; };
+      if (on.length === pts.length) { restore(); sjRate(sq, 2, li, true); }
+      else {
+        if (on.length) S.p.sdue[id] = nextDue(S.slug, id, 1, 0); else restore();
+        save();
+      }
+      paintPt(sq);
+    };
     panel.onclick = e => {
       const sq = e.target.closest('.sq'); if (!sq) return;
-      if (e.target.closest('.reveal')) sq.classList.add('open');
-      else if (e.target.closest('[data-fold]')) { sq.classList.remove('open'); if (sq.getBoundingClientRect().top < 0) sq.scrollIntoView({ block: 'start' }); }
-      else if (e.target.closest('[data-got]')) {
-        const id = sq.dataset.id, set = new Set(S.p.got), btn = e.target.closest('[data-got]');
-        if (set.has(id)) set.delete(id); else set.add(id);
-        S.p.got = [...set];
-        const on = set.has(id); logDay(S.p, 'got', on ? 1 : -1); save(); sq.classList.toggle('got', on);
-        btn.className = `btn sm ${on ? 'btn-ok' : 'btn-ghost'}`; btn.textContent = on ? '✓ 背会了' : '我背会了';
-        const k = all.filter(x => set.has(x)).length; $('#gotN').textContent = k;
-        if (on) {
-          const r = btn.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 12, 160);
-          if (k === all.length) setTimeout(() => showCheer('🎓', '全部背会了！', `${all.length} 道主观题都过了一遍，考场上写出来就是分。`, 'var(--p)', 'var(--y)', true), 400);
-          else if (k % 10 === 0) toast(`已经背会 ${k} 道了，记忆力满分 🧠`, { y: true });
-        }
+      const li = e.target.closest('li.pt'); if (li && sq.classList.contains('open')) { togglePt(li); return; }
+      if (e.target.closest('.reveal')) {
+        // 到了该再背的日子：勾选清空，重新对一遍
+        if (sq.classList.contains('due') && S.p.sp[sq.dataset.id]?.length) { S.p.sp[sq.dataset.id] = []; $$('.pt', sq).forEach(x => { x.classList.remove('ck'); x.setAttribute('aria-checked', false); }); save(); paintPt(sq); }
+        sq.classList.add('open');
       }
+      else if (e.target.closest('[data-fold]')) { sq.classList.remove('open'); if (sq.getBoundingClientRect().top < 0) sq.scrollIntoView({ block: 'start' }); }
+      else if (e.target.closest('[data-sr]')) { const b = e.target.closest('[data-sr]'); sjRate(sq, +b.dataset.r, b); }
     };
+    panel.onkeydown = e => { const li = e.target.closest?.('li.pt'); if (li && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); togglePt(li); } };
+  }
+  /* ───── 背诵乱序抽题（q22）：同考点抽卡——先看题背一遍，翻开对答案勾要点，按勾的条数打分（全勾 = 记住了，勾一部分 = 模糊，一条没勾 = 没想起来）───── */
+  const sjItems = () => S.d.subjective.groups.flatMap((g, gi) => g.items.filter(it => it.id).map(it => ({ key: it.id, g, gi, it })));
+  function openSDeckPick() {
+    const items = sjItems().filter(x => inTier(x.it)), got = new Set(S.p.got), ids = new Set(items.map(x => x.key));
+    const nDue = dueKeys(S.p.sdue).filter(id => ids.has(id)).length, nNot = items.filter(x => !got.has(x.key)).length;
+    const gs = S.d.subjective.groups.map((g, gi) => [g, gi, g.items.filter(i => i.id && inTier(i)).length]).filter(x => x[2]);
+    const nWeak = crunch() ? weakKeys(S.p.sdue, S.p.got).filter(id => ids.has(id)).length : 0;
+    openSheet(`<h2 id="sheetTitle">抽哪些题？🎲</h2><p>先看题目背一遍，再翻开对答案：写出来的要点勾上，按勾的条数打分，背会的按遗忘曲线隔几天再抽。</p>${crunch() ? crunchHint() : ''}
+      ${hasTier() ? `<p class="tier-l">先挑档位：</p>${tierChips('dkTier', sjItems().map(x => x.it))}` : ''}
+      <div class="pick-list">
+        ${nWeak ? `<button class="pick" type="button" data-dk="weak" data-focus><b>⚡ 该再背的 + 不熟的</b><small>${nWeak} 道</small></button>` : ''}
+        ${nDue ? `<button class="pick" type="button" data-dk="due" ${nWeak ? '' : 'data-focus'}><b>今天该再背的</b><small>${nDue} 道</small></button>` : ''}
+        <button class="pick" type="button" data-dk="not" ${nDue ? '' : 'data-focus'} ${nNot ? '' : 'disabled'}><b>还没背会的</b><small>${nNot ? `${nNot} 道` : '全都背会了 🎓'}</small></button>
+        <button class="pick" type="button" data-dk="all"><b>全部</b><small>${items.length} 道</small></button>
+        ${gs.length > 1 ? `<div class="pick pick-ch"><b>只抽一组</b><span class="sel"><select id="dkCh" aria-label="选一组">${gs.map(([g, gi, n]) => `<option value="${gi}">${esc(g.title)}（${n}）</option>`).join('')}</select></span><button class="btn btn-y sm" type="button" data-dk="ch">抽这组</button></div>` : ''}
+      </div>`);
+    sheet.onclick = e => {
+      const tc = e.target.closest('#dkTier .chip'); if (tc) { S.p.sjt = tc.dataset.t; save(); openSDeckPick(); return; }
+      const b = e.target.closest('[data-dk]'); if (!b || b.disabled) return; const k = b.dataset.dk, ch = $('#dkCh')?.value; closeSheet(); startSDeck(k, ch);
+    };
+  }
+  function startSDeck(mode = 'not', gi) {
+    const all = sjItems().filter(x => inTier(x.it)), got = new Set(S.p.got), due = new Set(dueKeys(S.p.sdue));
+    const weak = mode === 'weak' ? new Set(weakKeys(S.p.sdue, S.p.got)) : null;
+    const list = mode === 'due' ? all.filter(x => due.has(x.key)) : weak ? all.filter(x => weak.has(x.key)) : mode === 'all' ? all : mode === 'ch' ? all.filter(x => x.gi === +gi) : all.filter(x => !got.has(x.key));
+    if (!list.length) { toast('这个范围没有题可以抽 (・_・;)'); return; }
+    const g = mode === 'ch' ? S.d.subjective.groups[+gi] : null;
+    S.deck = { kind: 'subj', keys: mix(list.map(x => x.key)), i: 0, open: false, n: [0, 0, 0], again: {}, ck: [], mode, ch: gi,
+      label: (mode === 'due' ? '今天该再背的' : mode === 'weak' ? '该再背的 + 不熟的' : mode === 'all' ? '全部' : g ? g.title : '还没背会的') + (hasTier() && S.p.sjt ? ` · ${TIER_SCOPE.find(x => x[0] === S.p.sjt)?.[1] || ''}` : '') };
+    renderSDeck($('#panel'));
+    scrollTo({ top: barTop(), behavior: calm ? 'auto' : 'smooth' });
+  }
+  const sugLevel = (k, n) => k === n ? 2 : k ? 1 : 0;
+  function paintSug() {
+    const D = S.deck, b = $('#sugGo'); if (!b) return;
+    const n = $$('.deck-card .pt').length, k = D.ck.length, lv = sugLevel(k, n);
+    b.innerHTML = [`一条没勾 → 😵 没想起来`, `勾了 <span class="num">${k} / ${n}</span> 条 → 🤔 有点模糊`, `全勾上了 → ✅ 记住了`][lv];
+    b.className = `btn sug-go s${lv}`; b.dataset.r = lv;
+  }
+  function renderSDeck(panel) {
+    const D = S.deck, map = Object.fromEntries(sjItems().map(x => [x.key, x]));
+    D.keys = D.keys.filter(k => map[k]);
+    let body;
+    if (D.i >= D.keys.length) body = deckEndHTML(D, '道', S.p.sdue);
+    else {
+      const x = map[D.keys[D.i]], left = D.keys.length - D.i, again = D.again[x.key];
+      body = `<div class="deck-stack${left > 1 ? ' l1' : ''}${left > 2 ? ' l2' : ''}"><article class="sq deck-card${D.open ? ' open' : ''}" data-id="${esc(x.key)}">
+        <small class="deck-ch">${esc(x.g.title)}${again ? '　<span class="again">刚才没想起来，再来一次</span>' : ''}</small>
+        <span class="sid num">${esc(x.key)}</span>${memTag(S.p.sdue, S.p.got, x.key)}${tierTag(x.it)}<h3>${esc(x.it.title)}</h3>
+        ${x.it.q ? `<div class="md sq-q">${x.it.q}</div>` : ''}
+        ${D.open ? `<div class="ans"><div class="md">${x.it.html}</div></div>` : `<button class="deck-flip" type="button" id="deckFlip">先在心里背一遍 🤔<b>点我对答案</b></button>`}
+      </article></div>
+      ${D.open ? `<button class="btn sug-go" type="button" id="sugGo" hidden></button>
+        <div class="rate" role="group" aria-label="给自己打分"><button class="r0" type="button" data-rate="0"><span>😵</span><b>没想起来</b></button><button class="r1" type="button" data-rate="1"><span>🤔</span><b>有点模糊</b></button><button class="r2" type="button" data-rate="2"><span>✅</span><b>记住了</b></button></div>
+        <div class="qnav"><button class="btn btn-ghost" type="button" id="deckPrev" ${D.i ? '' : 'disabled'}>上一道</button><span class="kbd-hint">键盘：1 / 2 / 3 打分</span></div>`
+      : `<div class="qnav"><button class="btn btn-ghost" type="button" id="deckPrev" ${D.i ? '' : 'disabled'}>上一道</button><button class="btn btn-b" type="button" id="deckNext">跳过这道</button></div>`}`;
+    }
+    panel.innerHTML = `<div class="deck">
+      <div class="deck-top"><button class="btn btn-ghost sm" type="button" id="deckExit">${icon('back', 'style="width:16px;height:16px"')}回到题目列表</button>
+        <span class="deck-pos"><span class="num">${Math.min(D.i + 1, D.keys.length)} / ${D.keys.length}</span><small>${esc(D.label)}</small></span></div>
+      <div class="qprog"><i style="width:${Math.min(D.i, D.keys.length) / D.keys.length * 100}%"></i></div>
+      ${body}</div>`;
+    // 要点编号：有两条以上要点的，勾选后按勾的条数给建议
+    const card = $('.deck-card', panel), pts = D.open && card ? $$(':scope > .ans > .md > ol > li', card) : [];
+    if (pts.length >= 2) {
+      card.classList.add('has-pt');
+      pts.forEach((li, i) => { li.classList.add('pt'); li.dataset.pt = i; li.classList.toggle('ck', D.ck.includes(i)); li.setAttribute('role', 'checkbox'); li.setAttribute('aria-checked', D.ck.includes(i)); li.tabIndex = 0; });
+      $('#sugGo').hidden = false; paintSug();
+    } else $('#sugGo')?.remove();
+    const tick = li => { const i = +li.dataset.pt; D.ck = D.ck.includes(i) ? D.ck.filter(x => x !== i) : [...D.ck, i]; li.classList.toggle('ck'); li.setAttribute('aria-checked', li.classList.contains('ck')); paintSug(); };
+    $('#deckExit').onclick = () => { S.deck = null; renderSubj(panel); };
+    $('#deckAgain')?.addEventListener('click', () => D.mode === 'due' && !dueKeys(S.p.sdue).length ? openSDeckPick() : startSDeck(D.mode, D.ch));
+    $('#deckFlip')?.addEventListener('click', flipDeck);
+    $('#deckPrev')?.addEventListener('click', () => deckMove(-1));
+    $('#deckNext')?.addEventListener('click', () => deckMove(1));
+    panel.onclick = e => {
+      const li = e.target.closest('li.pt'); if (li) { tick(li); return; }
+      const rt = e.target.closest('[data-rate],#sugGo'); if (rt) rateSubj(+(rt.dataset.rate ?? rt.dataset.r));
+    };
+    panel.onkeydown = e => { const li = e.target.closest?.('li.pt'); if (li && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); tick(li); } };
+  }
+  function rateSubj(k) {
+    const D = S.deck; if (!D || !D.open || D.i >= D.keys.length) return;
+    const id = D.keys[D.i];
+    if ($$('.deck-card .pt').length) S.p.sp[id] = D.ck.slice(); // 列表里也看得到这次勾了哪几条
+    const d = rateMem(S.p.sdue, S.p.got, id, k); if (d) logDay(S.p, 'got', d);
+    if (k === 0 && (D.again[id] || 0) < 2) { D.again[id] = (D.again[id] || 0) + 1; D.keys.push(id); }
+    D.n[k]++; save();
+    deckMove(1);
+  }
+  function paintPt(sq) {
+    const pts = $$('.pt', sq), k = pts.filter(x => x.classList.contains('ck')).length, el = $('.pt-n', sq);
+    if (!el || !pts.length) return;
+    el.hidden = false; el.innerHTML = `勾了 <b class="num">${k}</b> / ${pts.length} 条`;
+    el.classList.toggle('full', k === pts.length);
   }
 
   /* ═════════════ 自主期末测试 ═════════════ */
@@ -1558,7 +2636,7 @@
       for (const tok of plain(q.src || '').match(/[A-Z]*\d*-?[A-Z]?\d+(?:-[A-Z]?\d+)?/g) || []) {
         if (!S.qMap[tok] || S.qMap[tok].st === 'stop') continue;
         if (right) { S.p.wrong = S.p.wrong.filter(x => x !== tok); schedRight(S.p, tok); } // 模拟卷里做对了，也移出错题本（r16）
-        else { schedWrong(S.p, tok); if (!S.p.wrong.includes(tok)) { S.p.wrong.push(tok); added++; } } // 做错的明天进今日复习（r20）
+        else { schedWrong(S.p, tok); S.p.miss[tok] = (S.p.miss[tok] || 0) + 1; if (!S.p.wrong.includes(tok)) { S.p.wrong.push(tok); added++; } } // 做错的明天进今日复习（r20）
         break;
       }
     }
@@ -1576,11 +2654,43 @@
   }
 
   /* ═════════════ 启动 ═════════════ */
-  function route() {
-    closeSheet(); closeCheer(); hideVerdict(); visit++;
+  // 首页科目卡 ↔ 科目页大色块：用浏览器自带的页面过渡，卡片变形成色块、科目名飞过去（q10）
+  let vtFrom = null;
+  document.addEventListener('click', e => { vtFrom = e.target.closest?.('a.subject') || null; }, true);
+  // 按下科目卡就先下载这科资料，抬手时多半已经到了
+  const subjJSON = slug => `/study-data/${slug}.json`;
+  document.addEventListener('pointerdown', e => {
+    const a = e.target.closest?.('a.subject');
+    if (a) getJSON(subjJSON(decodeURIComponent(a.getAttribute('href').slice(1)))).catch(() => {});
+  }, true);
+  let homeY = 0; // 首页滚到哪儿，从科目回来时回到原处
+  const vtName = (box, title) => { if (box) box.style.viewTransitionName = 'subj-card'; if (title) title.style.viewTransitionName = 'subj-title'; };
+  async function route() {
+    closeSheet(); closeCheer(); hideVerdict(); const v = ++visit;
     if (examEl.classList.contains('on')) closeExam();
     const slug = decodeURIComponent(location.hash.slice(1));
-    if (!slug) renderHome(); else renderSubject(slug);
+    const prev = document.body.dataset.subject || '';
+    if (slug && !prev) homeY = scrollY;
+    const go = () => slug ? renderSubject(slug) : (renderHome(), scrollTo(0, homeY));
+    const from = vtFrom, fromHome = slug && !prev && from?.isConnected, toHome = !slug && prev && $('#hero');
+    vtFrom = null;
+    if (calm || !document.startViewTransition || (!fromHome && !toHome)) { go(); return; }
+    // 第一次点开某科时资料还没下载：先等资料到了再起过渡。过渡期间页面是冻住的，
+    // 在里面等下载会卡住、还只能变形成骨架屏（看着就是没动画）
+    if (fromHome && !cache[subjJSON(slug)]) {
+      from.classList.add('opening');
+      const ok = await Promise.race([getJSON(subjJSON(slug)).then(() => true, () => false), new Promise(r => setTimeout(r, 2500, false))]);
+      from.classList.remove('opening');
+      if (v !== visit) return;
+      if (!ok) { go(); return; }
+    }
+    if (fromHome) vtName(from, $('strong', from));
+    else vtName($('#hero'), $('#title'));
+    const t = document.startViewTransition(async () => {
+      if (fromHome) { await Promise.race([go(), new Promise(r => setTimeout(r, 900))]); vtName($('#hero'), $('#title')); }
+      else { go(); const a = $$('a.subject').find(x => x.getAttribute('href') === '#' + prev); vtName(a, a && $('strong', a)); }
+    });
+    t.finished.finally(() => $$('[style*="view-transition-name"]').forEach(el => el.style.viewTransitionName = ''));
   }
   (async () => {
     try { INDEX = await getJSON('/study-data/index.json'); }
