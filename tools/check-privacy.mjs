@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const scanDirs = ['site', 'tools'];
-const textExts = new Set(['.html', '.js', '.mjs', '.cjs', '.css', '.json', '.txt', '.md', '.webmanifest']);
+const skipDirs = new Set(['.git', '.wrangler', 'node_modules']);
+const textExts = new Set(['.html', '.js', '.mjs', '.cjs', '.css', '.json', '.jsonc', '.txt', '.md', '.webmanifest', '.svg', '.yml', '.yaml', '.ts', '.env']);
 const forbidden = ['skauramaemma', 'cmu.edu', '沈阳', '中国医科', '奶蛙', 'yingyuaima'];
+const userPathRe = /\/Users\/[A-Za-z0-9._-]+/;
+const emailRe = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;
+const ignoredEmailRe = /(?:@example\.(?:com|org|net)$|noreply)/i;
 
 const hits = [];
 
@@ -12,25 +15,31 @@ function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      walk(full);
+      if (!skipDirs.has(entry.name)) walk(full);
       continue;
     }
     if (full === import.meta.filename || !textExts.has(path.extname(entry.name))) continue;
     const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
     lines.forEach((line, idx) => {
+      const rel = path.relative(root, full);
       for (const word of forbidden) {
         if (line.toLowerCase().includes(word.toLowerCase())) {
-          hits.push(`${path.relative(root, full)}:${idx + 1} 命中敏感词 "${word}"`);
+          hits.push(`${rel}:${idx + 1} 命中敏感词 "${word}"`);
+        }
+      }
+      if (userPathRe.test(line)) {
+        hits.push(`${rel}:${idx + 1} 命中本机路径`);
+      }
+      for (const m of line.matchAll(emailRe)) {
+        if (!ignoredEmailRe.test(m[0])) {
+          hits.push(`${rel}:${idx + 1} 命中邮箱 "${m[0]}"`);
         }
       }
     });
   }
 }
 
-for (const d of scanDirs) {
-  const full = path.join(root, d);
-  if (fs.existsSync(full)) walk(full);
-}
+walk(root);
 
 if (hits.length > 0) {
   console.error(hits.join('\n'));
