@@ -540,7 +540,7 @@
   /* ───── 导出 / 导入做题记录（r20）：换手机、清浏览器前先导出。
      存成文件，或者复制成一段文字（微信里存不了文件，就发到“文件传输助手”）。
      导入时只认 study:<科目>、study:<科目>:exam 这两种键，导入的科目整科替换本机记录。 ───── */
-  const PACK = 'skauramaemma-study';
+  const PACK = 'dopamine-schedule-study';
   const inWeChat = /MicroMessenger/i.test(navigator.userAgent);
   const okKey = k => { const m = /^study:([a-z]+)(:exam)?$/.exec(k); return !!m && (INDEX?.subjects || []).some(x => x.slug === m[1] && !x.pending); };
   function packData() {
