@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-v="xk30-20261118">
+<html lang="zh-CN" data-v="xk36-20261206">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,11 +7,14 @@
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141419" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-title" content="复习资料">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/favicon-v3.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-v3.png">
   <title>复习资料</title>
-  <link rel="stylesheet" href="/study.css?v=xk30-20261118">
-  <script src="/study.js?v=xk30-20261118" defer></script>
+  <link rel="preload" href="/study-data/index.json?v=xk36-20261206" as="fetch" crossorigin>
+  <link rel="preload" href="/fonts/fredoka-num.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/study.css?v=xk36-20261206">
+  <script src="/study.js?v=xk36-20261206" defer></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -27,6 +30,12 @@
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h10a4 4 0 014 4v12H9a4 4 0 01-4-4z"/><path d="M5 16a4 4 0 014-4h10"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0113.7-5.6L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 01-13.7 5.6"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-6.5 8 6.5"/><path d="M6 9.5V19h12V9.5"/><path d="M10 19v-5h4v5"/></symbol>
+    <symbol id="i-cards" viewBox="0 0 24 24"><rect x="6.5" y="3.5" width="12" height="15" rx="2.5"/><path d="M4 7v11a3 3 0 003 3h8"/><path d="M10 9h5M10 12.5h3"/></symbol>
+    <symbol id="i-hot" viewBox="0 0 24 24"><path d="M5 20V13M10 20V8M15 20v-9M20 20V4"/></symbol>
+    <symbol id="i-quiz" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.2l2.4 2.4 4.8-5"/></symbol>
+    <symbol id="i-recite" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0"/><path d="M12 17.5V21"/></symbol>
+    <symbol id="i-sos" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M12 8v8M8 12h8"/></symbol>
   </svg>
   <div id="app"><div class="wrap skel" role="status"><span class="sr">正在翻书… 📚</span><div class="sk-top"><i class="sk w20"></i></div><i class="sk sk-hero"></i><i class="sk sk-search"></i><div class="sk-subs"><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i></div></div></div>
   <noscript><p style="padding:24px">复习资料需要打开 JavaScript 才能用。</p></noscript>
