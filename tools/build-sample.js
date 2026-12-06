@@ -17,6 +17,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const OUT = path.join(__dirname, '..', 'site', 'study-data');
 
 const b = s => `<b>${s}</b>`;
@@ -143,7 +144,7 @@ for (const S of SUBJECTS) {
   const data = { slug: S.slug, name: S.name, term: S.term, intro: S.intro, chapters: S.chapters.map(c => ({ appendix: false, ...c })), hot: S.hot, subjective: S.subjective, quiz, exam: S.exam };
   const json = JSON.stringify(data);
   fs.writeFileSync(path.join(OUT, `${S.slug}.json`), json);
-  index.subjects.push({ slug: S.slug, name: S.name, ...(S.dot ? { dot: S.dot } : {}), ...(S.examDay ? { examDay: S.examDay } : {}), cards: S.chapters.reduce((n, c) => n + c.cards.length, 0), quiz: quiz.length, scored: quiz.filter(q => q.st !== 'stop').length, subjective: S.subjective.groups.reduce((n, g) => n + g.items.length, 0), chapters: S.chapters.length, size: Buffer.byteLength(json) });
+  index.subjects.push({ slug: S.slug, name: S.name, ...(S.dot ? { dot: S.dot } : {}), ...(S.examDay ? { examDay: S.examDay } : {}), cards: S.chapters.reduce((n, c) => n + c.cards.length, 0), quiz: quiz.length, scored: quiz.filter(q => q.st !== 'stop').length, subjective: S.subjective.groups.reduce((n, g) => n + g.items.length, 0), chapters: S.chapters.length, size: Buffer.byteLength(json), h: crypto.createHash('sha256').update(json).digest('hex').slice(0, 12) });
   console.log(`${S.name}：考点卡 ${index.subjects.at(-1).cards} 张，选择题 ${quiz.length} 道`);
 }
 for (const p of PENDING) index.subjects.push({ ...p, pending: true });

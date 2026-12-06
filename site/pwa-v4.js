@@ -2,6 +2,7 @@
   "use strict";
   let deferredInstall = null;
   let registration = null;
+  let optionalWarmed = false;
   const ua = navigator.userAgent || "";
   const isWeChat = /MicroMessenger/i.test(ua);
   const isIPadOS = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
@@ -40,7 +41,6 @@
 
   let updating = false;
 
-  // 点击更新：无论走哪条路径，最多约 3 秒内一定刷新，不会卡在“点了没反应”。
   async function applyUpdate(toast) {
     if (updating) return;
     updating = true;
@@ -52,8 +52,6 @@
     try { reg = reg || await navigator.serviceWorker?.getRegistration?.(); } catch (_) {}
     const waiting = reg?.waiting;
     if (waiting) {
-      // 让新 SW 接管；等它接管，或 2.5 秒超时，二者取先到。
-      // 原先只等 controllerchange，若等待中的 SW 已失效，事件永远不来。
       await new Promise(resolve => {
         const done = () => resolve();
         navigator.serviceWorker.addEventListener("controllerchange", done, { once:true });
@@ -61,7 +59,6 @@
         try { waiting.postMessage({ type:"SKIP_WAITING" }); } catch (_) { done(); }
       });
     }
-    // 删掉所有版本缓存里的首页，保证这次刷新一定从网络拿新页。
     try {
       for (const key of await caches.keys()) {
         if (!key.startsWith("schedule-pwa-")) continue;
@@ -71,7 +68,6 @@
       }
     } catch (_) {}
     location.reload();
-    // 极端情况下 reload 被系统挂起：4 秒后恢复按钮，允许再点一次。
     setTimeout(() => {
       updating = false;
       toast.disabled = false;
@@ -109,22 +105,31 @@
     if (event.data?.type === "APP_UPDATED") ensureUpdateToast();
   });
 
-  function idle(task,timeout=4000){
-    if('requestIdleCallback' in window)requestIdleCallback(task,{timeout});else setTimeout(task,1800);
+  function idle(task, timeout = 6000) {
+    if ("requestIdleCallback" in window) requestIdleCallback(task, { timeout });
+    else setTimeout(task, 2200);
   }
-  function warmOptional(){
-    if(document.hidden)return;
-    idle(()=>{if(document.body.classList.contains('optical-on'))return;navigator.serviceWorker?.controller?.postMessage({type:'WARM_OPTIONAL'});});
+
+  function warmOptional() {
+    if (optionalWarmed || document.hidden) return;
+    const conn = navigator.connection;
+    if (conn && (conn.saveData || /(^|-)2g$/.test(conn.effectiveType || ""))) return;
+    optionalWarmed = true;
+    idle(() => {
+      if (document.body.classList.contains("optical-on") || document.hidden) return;
+      navigator.serviceWorker?.controller?.postMessage({ type:"WARM_OPTIONAL" });
+    });
   }
-  navigator.serviceWorker?.addEventListener('controllerchange',warmOptional);
+
+  navigator.serviceWorker?.addEventListener("controllerchange", warmOptional);
   let lastCheck = 0;
-  function checkForUpdate(){
+  function checkForUpdate() {
     const now = Date.now();
     if (!registration || now - lastCheck < 60000) return;
     lastCheck = now;
-    registration.update?.().catch(()=>{});
+    registration.update?.().catch(() => {});
   }
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){warmOptional();checkForUpdate();}});
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     window.addEventListener("load", () => {
       idle(async () => {
@@ -138,7 +143,7 @@
               if (worker.state === "installed" && navigator.serviceWorker.controller) showWorkerUpdate(reg);
             });
           });
-          navigator.serviceWorker.ready.then(warmOptional).catch(()=>{});
+          navigator.serviceWorker.ready.then(warmOptional).catch(() => {});
         } catch (_) {}
       });
     }, { once:true });
