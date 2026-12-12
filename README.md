@@ -9,6 +9,8 @@
 
 **在线演示**：https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev （课程表）· [复习页](https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev/study)，手机打开效果最好。
 
+**英文版**在 `site/en/`（上线后是 https://schedule.tsibec.com/en/ ），英文说明见 [README.en.md](README.en.md)。
+
 仓库里的课程、考试、题目**全部是虚构的示例**，只用来演示功能。
 
 没有框架、没有构建步骤：原生 HTML / CSS / JavaScript，改完文件刷新浏览器就能看到。
@@ -45,6 +47,7 @@ site/                    ← 整个文件夹就是网站，部署时上传它
   study-data/*.json      题库数据，由 tools/build-sample.js 生成，不要手改
   study-img/nya-cry.jpg  “整理中”科目的哭哭图（网络表情包）
   icons/                 图标
+  en/                    英文版（课程表＋复习页，独立的离线缓存和做题记录；fonts、icons、study-img 用根目录的）
 make-calendar.js         从 index.html 的课程数据生成 calendar.ics
 tools/build-sample.js    题库源文件 + 生成脚本
 ```

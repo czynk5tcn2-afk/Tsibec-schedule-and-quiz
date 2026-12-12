@@ -49,3 +49,37 @@
   Cache-Control: public, max-age=31536000, immutable
 /study-img/*
   Cache-Control: public, max-age=86400
+
+# 英文版（/en/，从 Tsibec-dopamine-schedule 并入）：规则同上
+/en/
+  Cache-Control: no-cache, must-revalidate
+/en/index.html
+  Cache-Control: no-cache, must-revalidate
+/en/sw.js
+  Cache-Control: no-cache, must-revalidate
+/en/manifest.webmanifest
+  Cache-Control: no-cache, must-revalidate
+  Content-Type: application/manifest+json; charset=utf-8
+/en/calendar.ics
+  Cache-Control: no-cache
+  Content-Type: text/calendar; charset=utf-8
+/en/showcase-xk2.js
+  Cache-Control: no-cache
+/en/showcase-xk2.css
+  Cache-Control: no-cache
+/en/pwa-v4.js
+  Cache-Control: no-cache
+/en/study
+  Cache-Control: no-cache, must-revalidate
+/en/study.html
+  Cache-Control: no-cache, must-revalidate
+/en/study.js
+  Cache-Control: public, max-age=31536000, immutable
+/en/study.css
+  Cache-Control: public, max-age=31536000, immutable
+/en/study-data/*
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/json; charset=utf-8
+/en/study-data/index.json
+  ! Cache-Control
+  Cache-Control: no-cache
