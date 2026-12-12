@@ -6,3 +6,6 @@ node_modules/
 !.dev.vars.example
 .env*
 !.env.example
+
+# 隐私检查的本地禁用词表
+tools/privacy-words.local.txt
