@@ -136,11 +136,11 @@
         try {
           const reg = await navigator.serviceWorker.register("/en/sw.js", { scope:"/en/" });
           registration = reg;
-          if (reg.waiting && navigator.serviceWorker.controller) showWorkerUpdate(reg);
+          if (reg.waiting && reg.active) showWorkerUpdate(reg);
           reg.addEventListener("updatefound", () => {
             const worker = reg.installing;
             worker?.addEventListener("statechange", () => {
-              if (worker.state === "installed" && navigator.serviceWorker.controller) showWorkerUpdate(reg);
+              if (worker.state === "installed" && reg.active) showWorkerUpdate(reg);
             });
           });
           navigator.serviceWorker.ready.then(warmOptional).catch(() => {});
