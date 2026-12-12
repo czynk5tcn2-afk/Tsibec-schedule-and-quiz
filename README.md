@@ -2,6 +2,10 @@
 
 # 课程表 + 复习刷题页（小克版 · 作品集示例）
 
+[English](README.en.md)
+
+![课程表：日常模式一键切到实验模式，再左右翻周（示例数据）](docs/demo-zh.gif)
+
 一个纯静态的手机网页，包含两部分：
 
 - **课程表**（`index.html`）：周视图课表，左栏上下课时间，顶部“现在 / 下一节”提示，考试倒数（天数 + 最近一门的小时倒计时），考试安排顶部直达复习页（考完的挪到最下面），课表上的“现在”线、正在上的课剩几分钟、快上的课几分钟后开始，考试周条（点一下跳到那周），考试直接画在课表里，实验课斜纹，空半天写“没课”，导出到手机日历，可安装到主屏幕、能离线打开。另有一个夸张的 **WebGL 实验模式**（开场转场、“坠入水晶球”切页、心电扫描、细胞分裂等彩蛋）。
@@ -9,7 +13,7 @@
 
 **在线演示**：https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev （课程表）· [复习页](https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev/study)，手机打开效果最好。
 
-**英文版**在 `site/en/`（上线后是 https://schedule.tsibec.com/en/ ），英文版作品集另有公开库 [Tsibec-dopamine-schedule](https://github.com/czynk5tcn2-afk/Tsibec-dopamine-schedule)。
+**英文版**在 `site/en/`（线上是 https://schedule.tsibec.com/en/ ），英文说明见 [README.en.md](README.en.md)。原来单独的英文公开库 Tsibec-dopamine-schedule 已经并进这里。
 
 仓库里的课程、考试、题目**全部是虚构的示例**，只用来演示功能。
 

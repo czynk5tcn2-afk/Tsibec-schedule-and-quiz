@@ -1,6 +1,10 @@
 # Dopamine Schedule & Quiz (English Edition)
 
+[中文](README.md)
+
 A static, zero-backend semester timetable and interactive medical/CS quiz studio built with pure HTML/CSS/JS, PWA offline caching, and `.ics` calendar export.
+
+![Timetable: one tap from everyday mode into Showcase Mode, then swiping between weeks (sample data)](docs/demo-en.gif)
 
 ![Timetable with the live class indicator, and the Study Studio home page (sample data)](docs/screenshot-en.png)
 
