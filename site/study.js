@@ -523,9 +523,9 @@
       <div class="acts">${first && canOffline
         ? `<button class="btn btn-b" type="button" id="wOff" data-focus>下载离线包，开刷 🚀</button><button class="btn btn-ghost" type="button" id="wGo">先不下载，直接开刷</button>`
         : `<button class="btn btn-b" type="button" data-close data-focus>知道啦 👌</button>`}</div>`,
-      () => { if (!prefs.welcomed) { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); } });
-    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); closeSheet(); enableOffline(); });
-    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('好嘞～想要离线包的话，页面最下面随时能下 (｡•̀ᴗ-)✧', { ms: 3600, bottom: true }); });
+      () => { if (!prefs.welcomed) { prefs.welcomed = true; savePrefs(); } });
+    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; savePrefs(); closeSheet(); enableOffline(); });
+    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('好嘞～想要离线包的话，页面最下面随时能下 (｡•̀ᴗ-)✧', { ms: 3600, bottom: true }); });
   }
 
   function showWeChatWarn(after) {

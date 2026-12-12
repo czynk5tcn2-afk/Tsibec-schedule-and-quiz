@@ -511,9 +511,9 @@
       <div class="acts">${first && canOffline
         ? `<button class="btn btn-b" type="button" id="wOff" data-focus>Cache Offline & Start 🚀</button><button class="btn btn-ghost" type="button" id="wGo">Start Online</button>`
         : `<button class="btn btn-b" type="button" data-close data-focus>Got it 👌</button>`}</div>`,
-      () => { if (!prefs.welcomed) { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); } });
-    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; savePrefs(); closeSheet(); enableOffline(); });
-    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; prefs.news = NEWS.id; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('Got it — you can enable offline caching anytime in the footer.', { ms: 3600, bottom: true }); });
+      () => { if (!prefs.welcomed) { prefs.welcomed = true; savePrefs(); } });
+    $('#wOff')?.addEventListener('click', () => { prefs.welcomed = true; savePrefs(); closeSheet(); enableOffline(); });
+    $('#wGo')?.addEventListener('click', () => { prefs.welcomed = true; if (!prefs.offline) prefs.offline = 'no'; savePrefs(); closeSheet(); toast('Got it — you can enable offline caching anytime in the footer.', { ms: 3600, bottom: true }); });
   }
 
   function showWeChatWarn(after) {
