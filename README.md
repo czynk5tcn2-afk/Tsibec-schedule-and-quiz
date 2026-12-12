@@ -9,7 +9,7 @@
 
 **在线演示**：https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev （课程表）· [复习页](https://tsibec-schedule-and-quiz.czynk5tcn2.workers.dev/study)，手机打开效果最好。
 
-**英文版**在 `site/en/`（上线后是 https://schedule.tsibec.com/en/ ），英文说明见 [README.en.md](README.en.md)。
+**英文版**在 `site/en/`（上线后是 https://schedule.tsibec.com/en/ ），英文版作品集另有公开库 [Tsibec-dopamine-schedule](https://github.com/czynk5tcn2-afk/Tsibec-dopamine-schedule)。
 
 仓库里的课程、考试、题目**全部是虚构的示例**，只用来演示功能。
 
@@ -89,9 +89,9 @@ node make-calendar.js --check  # 只检查是不是最新
 - 选择题状态 `st`：`ok` 有依据、`q` 未核实、`warn` 看条件、`stop` 不计分（不计分的题默认隐藏，也不算进进度）。
 - 题号要在全科唯一；考点卡的 `refs`、高频页里出现的题号会自动变成可点的按钮。
 - 主观题 `id` 为空的条目不能标“背会了”，适合放说明文字。
-- 科目里写 `examDay: 'YYYY-MM-DD'`，首页按考试先后排，考完那天过后收进“🎓 已考完”。
+- 考试日期和结束时间写在 `site/study.js` 的 `EXAM_DAY`、`EXAM_END` 两张表里（按科目标识），首页按考试先后排，考试结束后收进“🎓 已考完”（没写结束时间按 23:59）。题库里的 `examDay` 字段页面不读。
 - 还没整理好的科目写进 `PENDING`，首页显示 `note`，点开出哭哭图（换图改 `study.js` 开头的 `NYA`）。
-- 题目多的话（上千道）也没问题，每科数据点进该科才加载。
+- 题目多的话（上千道）也没问题：题库按科拆分，非省流模式下空闲时会预加载未考完的科目。
 
 ---
 
@@ -101,9 +101,9 @@ node make-calendar.js --check  # 只检查是不是最新
 
 1. `site/sw.js`：第一行注释和 `const V=`
 2. `site/index.html`：`ASSET_V`，以及 `<head>` 里 `pwa-v4.js?v=`
-3. `site/study.html`：`<html data-v=...>`，以及 `study.css?v=`、`study.js?v=`
+3. `site/study.html`：`<html data-v=...>`，以及 `study.css?v=`、`study.js?v=`、`/study-data/index.json?v=`
 
-JS / CSS 的网址带版本号，版本变了浏览器一定会去拿新文件；首页是“联网优先”，打开就是最新版。
+JS / CSS 的网址带版本号，版本变了浏览器一定会去拿新文件；首页优先显示本机缓存，后台检查更新，有新版本时提示刷新。
 
 ---
 
@@ -111,7 +111,7 @@ JS / CSS 的网址带版本号，版本变了浏览器一定会去拿新文件�
 
 网站里的链接都是从根路径开始的（`/study`、`/sw.js`），所以要部署在**域名根目录**：
 
-- **Cloudflare Workers 静态资源**（演示站用的就是这个，免费）：仓库根目录的 `wrangler.jsonc` 已经配好（把 `name` 改成你自己的项目名），运行 `npx wrangler deploy` 即可，会得到一个 `*.workers.dev` 地址。`_headers` 照样生效，`/study` 也能直接访问。
+- **Cloudflare Workers 静态资源**（演示站用的就是这个，免费）：仓库根目录的 `wrangler.jsonc` 已经配好（把 `name` 改成你自己的项目名，`routes` 里的 `schedule.tsibec.com` 删掉或换成你自己的域名），运行 `npx wrangler deploy` 即可，会得到一个 `*.workers.dev` 地址。`_headers` 照样生效，`/study` 也能直接访问。
 - **Cloudflare Pages**（推荐，免费）：新建项目 → Direct Upload 上传 `site` 文件夹；或者用命令 `npx wrangler pages deploy site --project-name=<你的项目名>`。`_headers` 会自动生效，`/study` 也能直接访问。
 - Netlify、Vercel 同理，发布目录选 `site`。
 - GitHub Pages 的“项目页”地址带子路径（`用户名.github.io/仓库名/`），直接用会找不到文件；要用的话需绑定自定义域名，或者放在 `用户名.github.io` 仓库里。
@@ -125,7 +125,6 @@ JS / CSS 的网址带版本号，版本变了浏览器一定会去拿新文件�
 - 本机存储（`localStorage`）的读写都包了 `try/catch`，浏览器禁用存储时页面照常能用，新代码也要这样写。
 - 所有动画在系统“减少动态效果”时要关掉（CSS 里有 `prefers-reduced-motion`，JS 里看 `calm` / `reduceMotion` 变量）。
 - 页面要在 320px 宽的手机上不出现横向滚动；深色模式跟随系统。复习页在 960px 以上有电脑版布局。
-- 改了网页文件记得按上面“发新版本”改版本号。
 - 普通模式的课表追求不卡顿，特效集中在实验模式里。
 
 ## 彩蛋（剧透）
